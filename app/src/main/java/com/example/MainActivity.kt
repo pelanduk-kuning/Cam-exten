@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,10 +49,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.ui.AppTab
 import com.example.ui.AuditReportScreen
 import com.example.ui.CameraExtensionsViewModel
@@ -61,6 +66,12 @@ import com.example.ui.RemoteSupportScreen
 import com.example.ui.RemoteSupportViewModel
 import com.example.ui.ServiceDiagnosticsScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 /**
  * MainActivity modern berbasis Jetpack Compose & CameraX.
@@ -69,12 +80,16 @@ import com.example.ui.theme.MyApplicationTheme
  *   serta CAMERA + POST_NOTIFICATIONS dengan rationale eksplisit untuk tab Remote Support.
  * - Mendukung kontrol Start, Mute/Pause, dan Stop langsung yang tersinkronisasi dengan
  *   CameraStreamForegroundService.
+ * - Mendukung registrasi/login akun Google (Credential Manager + Firebase Auth).
  * - Responsif untuk ponsel (NavigationBar) maupun tablet/foldable (NavigationRail).
  */
 class MainActivity : ComponentActivity() {
 
     private val cameraViewModel: CameraExtensionsViewModel by viewModels()
     private val remoteViewModel: RemoteSupportViewModel by viewModels()
+
+    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private val credentialManager: CredentialManager by lazy { CredentialManager.create(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,7 +101,77 @@ class MainActivity : ComponentActivity() {
                     cameraViewModel = cameraViewModel,
                     remoteViewModel = remoteViewModel,
                     onOpenSettings = { openApplicationSettings() },
+                    onSignInWithGoogle = { webClientId, onSuccess ->
+                        signInWithGoogle(webClientId = webClientId, onSuccess = onSuccess)
+                    },
                 )
+            }
+        }
+    }
+
+    /**
+     * Memicu dialog pemilihan akun Google lalu melakukan sign-in / registrasi ke Firebase Auth.
+     * Ganti webClientId dengan Web Client ID dari Firebase / Google Cloud Console proyek Anda.
+     */
+    fun signInWithGoogle(
+        webClientId: String,
+        onSuccess: (uid: String, email: String?) -> Unit = { _, _ -> },
+    ) {
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false) // false agar akun Gmail baru juga bisa mendaftar
+            .setServerClientId(webClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+
+        lifecycleScope.launch {
+            try {
+                val result = credentialManager.getCredential(
+                    context = this@MainActivity,
+                    request = request,
+                )
+                val credential = result.credential
+                if (credential is GoogleIdTokenCredential) {
+                    val firebaseCredential = GoogleAuthProvider.getCredential(credential.idToken, null)
+                    val authResult = auth.signInWithCredential(firebaseCredential).await()
+                    val user = authResult.user
+
+                    if (user != null) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Terhubung: ${user.email ?: user.uid}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        onSuccess(user.uid, user.email)
+                    } else {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Autentikasi berhasil tetapi data pengguna kosong.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                } else {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Kredensial Google tidak dikenali.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            } catch (e: GetCredentialException) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Login/registrasi Google dibatalkan atau gagal: ${e.localizedMessage}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Gagal masuk ke Firebase Auth: ${e.localizedMessage}",
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }
@@ -106,6 +191,7 @@ private fun CamExtAppRoot(
     cameraViewModel: CameraExtensionsViewModel,
     remoteViewModel: RemoteSupportViewModel,
     onOpenSettings: () -> Unit,
+    onSignInWithGoogle: (webClientId: String, onSuccess: (uid: String, email: String?) -> Unit) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
