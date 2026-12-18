@@ -1,0 +1,60 @@
+<resources>
+    <string name="app_name">CamExt Lab</string>
+    <string name="app_subtitle">Universal CameraX &amp; Remote Support</string>
+
+    <!-- Navigation tabs -->
+    <string name="nav_camera">Kamera</string>
+    <string name="nav_remote">Remote</string>
+    <string name="nav_service">Layanan</string>
+    <string name="nav_audit">Audit</string>
+
+    <!-- Permissions -->
+    <string name="perm_title">Izin Kamera &amp; Media Diperlukan</string>
+    <string name="perm_rationale">Aktifkan izin Kamera dan akses Gambar standar Android untuk menguji pratinjau CameraX Extensions, mengambil foto, serta menjalankan diagnostik perangkat lintas merek.</string>
+    <string name="perm_grant_cta">Berikan Izin</string>
+    <string name="perm_open_settings">Buka Pengaturan</string>
+    <string name="perm_camera_label">Kamera (CAMERA)</string>
+    <string name="perm_media_label_api33">Media Gambar (READ_MEDIA_IMAGES)</string>
+    <string name="perm_media_label_legacy">Penyimpanan (READ_EXTERNAL_STORAGE)</string>
+    <string name="perm_status_granted">Diizinkan</string>
+    <string name="perm_status_denied">Belum Diizinkan</string>
+
+    <!-- Camera Controls -->
+    <string name="camera_capture_cd">Ambil foto</string>
+    <string name="camera_switch_lens_cd">Ganti kamera depan atau belakang</string>
+    <string name="camera_gallery_picker_cd">Pilih gambar dari galeri sistem</string>
+    <string name="camera_mode_section">Mode CameraX Extension</string>
+    <string name="camera_fallback_notice">Fallback ke CameraX Standar aktif</string>
+    <string name="camera_extension_active">Extension OEM/CameraX aktif</string>
+    <string name="camera_capture_saved">Foto tersimpan ke Galeri</string>
+    <string name="camera_capture_error">Gagal menyimpan foto</string>
+
+    <!-- Remote Transparent Camera Support -->
+    <string name="remote_title">Inspeksi Kamera Jarak Jauh</string>
+    <string name="remote_subtitle">Akses online transparan dengan Foreground Service, koneksi TLS (WSS), dan kontrol hentikan instan.</string>
+    <string name="remote_rationale_title">Persetujuan Izin Kamera &amp; Notifikasi</string>
+    <string name="remote_rationale_body">Fitur inspeksi jarak jauh memerlukan izin Kamera (CAMERA) agar pratinjau dapat dibagikan atas persetujuan Anda, serta izin Notifikasi (POST_NOTIFICATIONS pada Android 13+) agar indikator layanan aktif dan tombol Hentikan selalu terlihat di bilah notifikasi.</string>
+    <string name="remote_grant_camera_cta">Setujui &amp; Minta Izin</string>
+    <string name="remote_start_cta">Mulai Sesi Jarak Jauh</string>
+    <string name="remote_pause_cta">Jeda / Mute</string>
+    <string name="remote_resume_cta">Lanjutkan</string>
+    <string name="remote_stop_cta">Hentikan Total</string>
+    <string name="remote_notif_channel_name">Sesi Kamera Jarak Jauh</string>
+    <string name="remote_notif_channel_desc">Menampilkan indikator transparan saat kamera jarak jauh aktif atau dijeda beserta tombol Hentikan.</string>
+    <string name="remote_notif_title_active">Kamera Jarak Jauh Aktif</string>
+    <string name="remote_notif_title_paused">Kamera Jarak Jauh Dijeda (Mute)</string>
+    <string name="remote_notif_action_pause">Jeda</string>
+    <string name="remote_notif_action_resume">Lanjutkan</string>
+    <string name="remote_notif_action_stop">Hentikan</string>
+
+    <!-- Service Diagnostics -->
+    <string name="service_section_title">Uji Keamanan &amp; Kompatibilitas</string>
+    <string name="service_bind_action">Bind &amp; Validasi Service</string>
+    <string name="service_unbind_action">Putuskan Binding</string>
+    <string name="service_probe_action">Jalankan Probe Lintas Merek</string>
+    <string name="service_logs_title">Log Diagnostik Runtime</string>
+
+    <!-- Audit Screen -->
+    <string name="audit_header_title">Audit Refactor Decompile</string>
+    <string name="audit_header_desc">Ringkasan 10 berkas hasil decompile OPlus/MediaTek yang dibersihkan menjadi arsitektur AndroidX/CameraX universal.</string>
+</resources>

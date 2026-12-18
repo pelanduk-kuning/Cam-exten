@@ -1,0 +1,6 @@
+{
+  "name": "CamExt Lab",
+  "description": "Universal CameraX Extensions host, secured ExtensionsService, and cross-OEM compatibility diagnostic tool refactored from legacy vendor stubs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

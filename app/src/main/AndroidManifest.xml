@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 1. Izin standar Android (bebas izin vendor MediaTek / OPlus) -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Foreground Service kamera transparan (Android 9+ dan tipe camera wajib Android 14+ / API 34+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+
+    <!-- Notifikasi runtime (Android 13+ / API 33+) agar status streaming selalu terlihat jelas -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Android 13+ (API 33+): READ_MEDIA_IMAGES otomatis diabaikan pada API <= 32 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+
+    <!-- Fallback akses gambar untuk Android 12 ke bawah (API <= 32) -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
+    <!-- 2. Fitur kamera opsional agar APK kompatibel lintas merek & form factor -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+
+    <!-- 3. Custom signature permission untuk melindungi ExtensionsService -->
+    <permission
+        android:name="${applicationId}.permission.BIND_EXTENSIONS"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.BIND_EXTENSIONS" />
+
+    <!-- Hanya query intent standar AndroidX CameraX Extensions (tanpa paket OEM OPlus) -->
+    <queries>
+        <intent>
+            <action android:name="androidx.camera.extensions.action.VENDOR_ACTION" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MyApplication"
+        android:usesCleartextTraffic="false">
+
+        <!-- Library CameraX OEM dibuat opsional agar tidak force close di perangkat non-OEM -->
+        <uses-library
+            android:name="androidx.camera.extensions.impl"
+            android:required="false" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            KEAMANAN SERVICE EXTENSIONS:
+            - Default (OPSI A - Aman & Internal): android:exported="false"
+            - OPSI B (Lintas Aplikasi Tepercaya): android:exported="true" + android:permission di bawah
+              + validasi isCallerAuthorized() di ExtensionsService.kt.
+        -->
+        <service
+            android:name="com.example.universalcameraextensions.ExtensionsService"
+            android:enabled="true"
+            android:exported="false"
+            android:permission="${applicationId}.permission.BIND_EXTENSIONS">
+            <intent-filter>
+                <action android:name="androidx.camera.extensions.action.VENDOR_ACTION" />
+            </intent-filter>
+        </service>
+
+        <!--
+            FOREGROUND SERVICE KAMERA JARAK JAUH TRANSPARAN:
+            - android:exported="false": hanya dapat dijalankan dari aplikasi ini atas persetujuan pengguna.
+            - android:foregroundServiceType="camera": wajib pada Android 14+ (API 34+) untuk akses kamera
+              yang stabil disertai notifikasi persisten dengan tombol Jeda & Hentikan.
+        -->
+        <service
+            android:name="com.example.universalcameraextensions.remote.CameraStreamForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="camera" />
+
+    </application>
+</manifest>
