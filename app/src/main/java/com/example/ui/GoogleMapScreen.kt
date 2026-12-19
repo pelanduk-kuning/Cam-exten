@@ -863,7 +863,7 @@ private fun AuthenticatedProxyCard(
                 )
             }
             Text(
-                text = "Lingkungan $projectEnvId: kirim koordinat ke backend HTTPS Anda menggunakan header Authorization: Bearer <Firebase ID Token> tanpa API key di APK.",
+                text = "Lingkungan $projectEnvId: kirim koordinat ke backend HTTPS Anda menggunakan header Authorization: Bearer <Token Sesi Sementara> & X-Session-Id (tanpa login Gmail / API key di APK).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

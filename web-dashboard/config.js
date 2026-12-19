@@ -1,20 +1,26 @@
 /**
- * CamExt Lab — Environment-Separated Configuration Loader untuk Dashboard Web.
+ * CamExt Lab — Environment-Separated Configuration & Ephemeral Session Loader untuk Dashboard Web.
  *
  * File ini berada di luar folder `app/` sehingga TIDAK pernah ikut ter-bundle ke APK Android.
  * Aturan keamanan:
- * 1. Tidak ada URL privat, token sesi, atau secret yang di-hardcode di sini.
- * 2. Konfigurasi dibaca dari environment build (`VITE_CAMEXT_*`) atau konfigurasi runtime
- *    non-rahasia (`window.__CAMEXT_CONFIG__` / JSON sinkronisasi dari aplikasi Android).
- * 3. Memvalidasi skema terenkripsi (`wss://` / `https://`) dan menolak host staging/dev/localhost
+ * 1. Tidak mewajibkan login Google/Gmail — otorisasi Android <-> Dashboard Web menggunakan
+ *    kode sesi sementara (Room ID) + token acak 256-bit yang hanya disimpan di memori JS.
+ * 2. Tidak ada URL privat, API key, token sesi, atau secret yang di-hardcode di sini.
+ *    Token sesi sementara JANGAN disimpan ke localStorage atau sessionStorage.
+ * 3. Konfigurasi non-rahasia dibaca dari environment build (`VITE_CAMEXT_*`) atau konfigurasi
+ *    runtime (`window.__CAMEXT_CONFIG__` / JSON sinkronisasi dari aplikasi Android).
+ * 4. Memvalidasi skema terenkripsi (`wss://` / `https://`) dan menolak host staging/dev/localhost
  *    saat berjalan pada lingkungan `production`.
- * 4. Memverifikasi keselarasan `environment` & `projectEnvId` antara Android dan Dashboard Web
- *    sebelum mengirim perintah `STOP`, `MUTE`, `UNMUTE`, atau `SWITCH_CAMERA`.
+ * 5. Memverifikasi keselarasan `environment`, `projectEnvId`, dan `sessionId` antara Android
+ *    dan Dashboard Web sebelum mengirim perintah `STOP`, `MUTE`, `UNMUTE`, atau `SWITCH_CAMERA`.
  */
 
-const STAGING_HOST_TOKENS = new Set(['staging', 'stage', 'dev', 'sandbox', 'test', 'qa', 'uat']);
+export const AUTH_MODE_EPHEMERAL = 'ephemeral_session';
 
+const STAGING_HOST_TOKENS = new Set(['staging', 'stage', 'dev', 'sandbox', 'test', 'qa', 'uat']);
 const PLACEHOLDER_DOMAINS = ['example.com', 'example.org', 'example.net'];
+const SESSION_ID_REGEX = /^[A-Za-z0-9_-]{4,64}$/;
+const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export function normalizeEnvironment(raw) {
   const val = String(raw ?? '').trim().toLowerCase();
@@ -50,7 +56,7 @@ export function validateEndpointUrl(rawUrl, expectedProtocol, environment) {
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, error: `Format URL endpoint tidak valid.` };
+    return { ok: false, error: 'Format URL endpoint tidak valid.' };
   }
 
   if (parsed.protocol !== `${expectedProtocol}:`) {
@@ -88,7 +94,74 @@ export function validateEndpointUrl(rawUrl, expectedProtocol, environment) {
 }
 
 /**
+ * Memvalidasi kode sesi (Room ID) dan token sesi sementara in-memory tanpa memerlukan akun Gmail.
+ */
+export function validateEphemeralSession({ sessionId, sessionToken }) {
+  const cleanId = String(sessionId ?? '').trim();
+  if (!SESSION_ID_REGEX.test(cleanId)) {
+    return {
+      ok: false,
+      error: 'Kode sesi (Room ID) harus 4-64 karakter (huruf, angka, "-" atau "_").',
+    };
+  }
+  const cleanToken = String(sessionToken ?? '').trim();
+  if (cleanToken.length < 8) {
+    return {
+      ok: false,
+      error: 'Token sesi sementara minimal 8 karakter dan tidak boleh kosong.',
+    };
+  }
+  if (/\s/.test(cleanToken)) {
+    return {
+      ok: false,
+      error: 'Token sesi sementara tidak boleh mengandung spasi atau baris baru.',
+    };
+  }
+  return {
+    ok: true,
+    sessionId: cleanId,
+    sessionToken: cleanToken,
+    authMode: AUTH_MODE_EPHEMERAL,
+  };
+}
+
+/**
+ * Membuat kode sesi (Room ID) dan token sesi sementara 256-bit menggunakan Web Crypto API
+ * (disimpan hanya di memori JS, tidak pernah di localStorage/sessionStorage).
+ */
+export function generateEphemeralSession(prefix = 'INSP') {
+  const cryptoApi = globalThis.crypto;
+  if (!cryptoApi || typeof cryptoApi.getRandomValues !== 'function') {
+    throw new Error('Web Crypto API tidak tersedia untuk membuat token sesi acak yang aman.');
+  }
+
+  const cleanPrefix =
+    String(prefix ?? 'INSP')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 8) || 'INSP';
+
+  const roomRandom = new Uint8Array(8);
+  cryptoApi.getRandomValues(roomRandom);
+  const blockA = Array.from(roomRandom.slice(0, 4), (b) => ROOM_ALPHABET[b % ROOM_ALPHABET.length]).join('');
+  const blockB = Array.from(roomRandom.slice(4, 8), (b) => ROOM_ALPHABET[b % ROOM_ALPHABET.length]).join('');
+
+  const tokenBytes = new Uint8Array(32);
+  cryptoApi.getRandomValues(tokenBytes);
+  const binary = Array.from(tokenBytes, (b) => String.fromCharCode(b)).join('');
+  const sessionToken = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+
+  return {
+    authMode: AUTH_MODE_EPHEMERAL,
+    sessionId: `${cleanPrefix}-${blockA}-${blockB}`,
+    sessionToken,
+  };
+}
+
+/**
  * Memuat konfigurasi Dashboard Web dari variabel lingkungan (build/CI) atau runtime override non-rahasia.
+ * Tidak memerlukan login Gmail/Google OAuth.
  */
 export function loadWebDashboardConfig(envSource = {}, runtimeOverride = null) {
   const globalCfg =
@@ -115,6 +188,8 @@ export function loadWebDashboardConfig(envSource = {}, runtimeOverride = null) {
     : { ok: true, normalizedUrl: '' };
 
   return {
+    authMode: AUTH_MODE_EPHEMERAL,
+    requiresGoogleSignIn: false,
     environment,
     projectEnvId,
     wssEndpoint: wssCheck.ok ? wssCheck.normalizedUrl : '',
@@ -128,12 +203,63 @@ export function loadWebDashboardConfig(envSource = {}, runtimeOverride = null) {
 }
 
 /**
- * Memastikan sesi dari perangkat Android berjalan di lingkungan & proyek yang sama
+ * Mengimpor paket pairing sementara (Room ID + Token Sesi + Endpoint WSS) dari tombol
+ * "Salin Pairing" di aplikasi Android ke memori Dashboard Web tanpa akun Google.
+ */
+export function parseAndroidPairingJson(rawJson, expectedEnvironment = null) {
+  let parsed;
+  try {
+    parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+  } catch {
+    return { ok: false, error: 'Format JSON pairing sesi tidak valid.' };
+  }
+
+  const environment = normalizeEnvironment(parsed?.environment ?? expectedEnvironment ?? 'staging');
+  if (expectedEnvironment && environment !== normalizeEnvironment(expectedEnvironment)) {
+    return {
+      ok: false,
+      error: `Lingkungan pairing (${environment}) tidak cocok dengan Dashboard Web (${normalizeEnvironment(expectedEnvironment)}).`,
+    };
+  }
+
+  const sessionCheck = validateEphemeralSession({
+    sessionId: parsed?.sessionId,
+    sessionToken: parsed?.sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    return sessionCheck;
+  }
+
+  const wssCheck = parsed?.wssEndpoint
+    ? validateEndpointUrl(parsed.wssEndpoint, 'wss', environment)
+    : { ok: true, normalizedUrl: '' };
+  if (!wssCheck.ok) {
+    return wssCheck;
+  }
+
+  return {
+    ok: true,
+    authMode: AUTH_MODE_EPHEMERAL,
+    environment,
+    projectEnvId: String(parsed?.projectEnvId ?? '').trim(),
+    wssEndpoint: wssCheck.normalizedUrl,
+    sessionId: sessionCheck.sessionId,
+    sessionToken: sessionCheck.sessionToken,
+  };
+}
+
+/**
+ * Memastikan sesi dari perangkat Android berjalan di lingkungan, proyek, dan Room ID yang sama
  * sebelum Dashboard Web mengizinkan pengiriman perintah kontrol (STOP/MUTE/UNMUTE/SWITCH_CAMERA).
  */
-export function verifyAndroidSessionAlignment(handshakePayload, dashboardConfig) {
+export function verifyAndroidSessionAlignment(
+  handshakePayload,
+  dashboardConfig,
+  expectedSessionId = null,
+) {
   const androidEnv = normalizeEnvironment(handshakePayload?.environment);
   const androidProjectId = String(handshakePayload?.projectEnvId ?? '').trim();
+  const androidSessionId = String(handshakePayload?.sessionId ?? '').trim();
 
   if (!dashboardConfig?.isReady) {
     return {
@@ -153,11 +279,17 @@ export function verifyAndroidSessionAlignment(handshakePayload, dashboardConfig)
       reason: `Ketidakcocokan Project Env ID: Android (${androidProjectId}) != Dashboard Web (${dashboardConfig.projectEnvId}).`,
     };
   }
-  return { aligned: true, reason: 'Lingkungan Android & Dashboard Web selaras.' };
+  if (expectedSessionId && androidSessionId && androidSessionId !== String(expectedSessionId).trim()) {
+    return {
+      aligned: false,
+      reason: `Ketidakcocokan Kode Sesi (Room ID): Android (${androidSessionId}) != Dashboard Web (${expectedSessionId}).`,
+    };
+  }
+  return { aligned: true, reason: 'Sesi sementara Android & Dashboard Web selaras.' };
 }
 
 /**
- * Membentuk payload perintah kontrol tervalidasi yang menyertakan `environment`
+ * Membentuk payload perintah kontrol tervalidasi yang menyertakan `authMode` & `environment`
  * agar sisi Android (`EncryptedWebSocketStreamClient` & `RemoteStreamSessionBus`) memverifikasi keselarasan.
  */
 export function buildAuthorizedControlCommand({
@@ -175,10 +307,15 @@ export function buildAuthorizedControlCommand({
   if (!dashboardConfig?.isReady) {
     throw new Error('Konfigurasi Dashboard Web belum valid.');
   }
+  const cleanSessionId = String(sessionId ?? '').trim();
+  if (!SESSION_ID_REGEX.test(cleanSessionId)) {
+    throw new Error('Session ID tidak valid.');
+  }
   const payload = {
     type: 'control_command',
+    authMode: AUTH_MODE_EPHEMERAL,
     commandId: String(commandId).trim(),
-    sessionId: String(sessionId).trim(),
+    sessionId: cleanSessionId,
     environment: dashboardConfig.environment,
     projectEnvId: dashboardConfig.projectEnvId,
     action: upperAction,

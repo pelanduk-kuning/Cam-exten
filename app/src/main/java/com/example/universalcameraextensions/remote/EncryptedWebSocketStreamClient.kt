@@ -109,6 +109,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
         val request = Request.Builder()
             .url(validated.normalizedUrl)
             .header("Authorization", "Bearer ${config.bearerToken.trim()}")
+            .header("X-Auth-Mode", EphemeralSessionCredentials.AUTH_MODE_EPHEMERAL)
             .header("X-Session-Id", currentSessionId)
             .header("X-App-Environment", currentEnvironment.wireName)
             .header("X-Project-Env-Id", currentProjectEnvId)
@@ -130,6 +131,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
                     }
                     val startedPayload = JSONObject().apply {
                         put("type", "session_started")
+                        put("authMode", EphemeralSessionCredentials.AUTH_MODE_EPHEMERAL)
                         put("sessionId", currentSessionId)
                         put("environment", currentEnvironment.wireName)
                         put("projectEnvId", currentProjectEnvId)

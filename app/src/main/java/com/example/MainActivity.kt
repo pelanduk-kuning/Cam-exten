@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,17 +24,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sensors
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,13 +47,13 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,17 +71,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.auth.GoogleRegistrationRepository
-import com.example.auth.RegistrationUiState
-import com.example.auth.RegistrationViewModel
 import com.example.maps.GoogleMapsHelper
 import com.example.maps.LocationTracker
 import com.example.maps.MapPinsRepository
 import com.example.maps.MapPinsViewModel
-import com.example.ui.AccountProfileBottomSheet
 import com.example.ui.AppTab
 import com.example.ui.AuditReportScreen
-import com.example.ui.AuthRegistrationScreen
 import com.example.ui.CameraExtensionsViewModel
 import com.example.ui.CameraWorkspaceScreen
 import com.example.ui.GoogleMapScreen
@@ -86,34 +84,28 @@ import com.example.ui.PermissionSnapshot
 import com.example.ui.RemoteSupportScreen
 import com.example.ui.RemoteSupportViewModel
 import com.example.ui.ServiceDiagnosticsScreen
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.MyApplicationTheme
 import com.example.universalcameraextensions.localcamera.IntegratedCaptureItem
 import com.example.universalcameraextensions.localcamera.LocalCameraIntegrationHub
 import com.example.universalcameraextensions.localcamera.LocalCameraIntentContract
 import com.example.universalcameraextensions.localcamera.LocalCameraSystemObserver
 import com.example.universalcameraextensions.localcamera.LocalCaptureSource
-import com.example.universalcameraextensions.remote.CameraStreamForegroundService
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
+import com.example.universalcameraextensions.remote.EphemeralSessionManager
+import com.example.universalcameraextensions.remote.RemoteStreamSessionBus
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * MainActivity modern berbasis Jetpack Compose, CameraX, Firebase Auth (Google Sign-In),
- * dan Cloud Firestore.
+ * MainActivity modern berbasis Jetpack Compose & CameraX.
  *
- * - Menggerbang fitur utama di belakang autentikasi Google resmi (`FirebaseAuth.authStateFlow()`),
- *   lalu mengisolasi state dan listener Firestore per-UID menggunakan `key(user.uid)`.
- * - Menyinkronkan profil registrasi pengguna secara otomatis ke `/users/{uid}` di Cloud Firestore.
+ * - Masuk langsung ke ruang kerja utama (Kamera, Peta, Remote, Layanan, Audit)
+ *   tanpa mewajibkan registrasi atau login akun Google (Gmail).
+ * - Koneksi Android <-> Dashboard Web & Backend Proxy menggunakan mekanisme sesi sementara
+ *   (kode ruang / Room ID + token acak 256-bit in-memory) tanpa rahasia hardcoded.
  */
 class MainActivity : ComponentActivity() {
 
@@ -126,7 +118,18 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MyApplicationTheme(darkTheme = true) {
-                AppAuthGate(
+                val mapPinsViewModel: MapPinsViewModel = viewModel(
+                    key = "local_map_pins_vm",
+                    factory = viewModelFactory {
+                        initializer {
+                            val app = checkNotNull(this[APPLICATION_KEY])
+                            MapPinsViewModel(repository = MapPinsRepository(app))
+                        }
+                    },
+                )
+
+                CamExtAppRoot(
+                    mapPinsViewModel = mapPinsViewModel,
                     cameraViewModel = cameraViewModel,
                     remoteViewModel = remoteViewModel,
                     onOpenSettings = { openApplicationSettings() },
@@ -144,110 +147,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
-    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-        trySend(firebaseAuth.currentUser)
-    }
-    addAuthStateListener(listener)
-    awaitClose { removeAuthStateListener(listener) }
-}
-
-@Composable
-private fun AppAuthGate(
-    cameraViewModel: CameraExtensionsViewModel,
-    remoteViewModel: RemoteSupportViewModel,
-    onOpenSettings: () -> Unit,
-) {
-    val auth = remember { Firebase.auth }
-    val currentUser by remember(auth) { auth.authStateFlow() }
-        .collectAsStateWithLifecycle(initialValue = auth.currentUser)
-
-    val user = currentUser
-    if (user == null) {
-        val unauthRegVm: RegistrationViewModel = viewModel(
-            key = "unauthenticated_registration_vm",
-            factory = viewModelFactory {
-                initializer {
-                    val app = checkNotNull(this[APPLICATION_KEY])
-                    val db = FirebaseFirestore.getInstance(
-                        app.getString(R.string.firestore_database_id),
-                    )
-                    RegistrationViewModel(
-                        repository = GoogleRegistrationRepository(db),
-                        scopedUserId = null,
-                        autoSyncAfterInteractiveAuth = false,
-                    )
-                }
-            },
-        )
-        val regState by unauthRegVm.uiState.collectAsStateWithLifecycle()
-        val context = LocalContext.current
-
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = WindowInsets.safeDrawing,
-        ) { innerPadding ->
-            AuthRegistrationScreen(
-                uiState = regState,
-                onGoogleSignInClick = { unauthRegVm.startGoogleRegistration(context) },
-                onRetryClick = { unauthRegVm.startGoogleRegistration(context) },
-                onSilentAuthSuccess = {},
-                modifier = Modifier.padding(innerPadding),
-            )
-        }
-    } else {
-        val uid = user.uid
-        // Key composition & RegistrationViewModel berdasarkan UID agar ganti akun / sign-out bersih
-        key(uid) {
-            val registrationViewModel: RegistrationViewModel = viewModel(
-                key = uid,
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY])
-                        val db = FirebaseFirestore.getInstance(
-                            app.getString(R.string.firestore_database_id),
-                        )
-                        RegistrationViewModel(
-                            repository = GoogleRegistrationRepository(db),
-                            scopedUserId = uid,
-                        )
-                    }
-                },
-            )
-
-            val mapPinsViewModel: MapPinsViewModel = viewModel(
-                key = "map_pins_$uid",
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY])
-                        val db = FirebaseFirestore.getInstance(
-                            app.getString(R.string.firestore_database_id),
-                        )
-                        MapPinsViewModel(
-                            repository = MapPinsRepository(db),
-                            scopedUserId = uid,
-                        )
-                    }
-                },
-            )
-
-            CamExtAppRoot(
-                currentUserEmail = user.email.orEmpty(),
-                registrationViewModel = registrationViewModel,
-                mapPinsViewModel = mapPinsViewModel,
-                cameraViewModel = cameraViewModel,
-                remoteViewModel = remoteViewModel,
-                onOpenSettings = onOpenSettings,
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CamExtAppRoot(
-    currentUserEmail: String,
-    registrationViewModel: RegistrationViewModel,
     mapPinsViewModel: MapPinsViewModel,
     cameraViewModel: CameraExtensionsViewModel,
     remoteViewModel: RemoteSupportViewModel,
@@ -259,13 +161,12 @@ private fun CamExtAppRoot(
     val uiState by cameraViewModel.uiState.collectAsStateWithLifecycle()
     val mapUiState by mapPinsViewModel.uiState.collectAsStateWithLifecycle()
     val remoteUiState by remoteViewModel.uiState.collectAsStateWithLifecycle()
-    val registrationState by registrationViewModel.uiState.collectAsStateWithLifecycle()
-    val isUpdatingProfile by registrationViewModel.isUpdatingProfile.collectAsStateWithLifecycle()
     val autoSyncEnabled by LocalCameraIntegrationHub.autoSyncEnabled.collectAsStateWithLifecycle()
     val hardwareState by LocalCameraIntegrationHub.hardwareState.collectAsStateWithLifecycle()
     val integratedCaptures by LocalCameraIntegrationHub.captures.collectAsStateWithLifecycle()
     val lastIntegrationEvent by LocalCameraIntegrationHub.lastIntegrationEvent.collectAsStateWithLifecycle()
-    var showAccountSheet by remember { mutableStateOf(false) }
+    var showSessionInfoDialog by remember { mutableStateOf(false) }
+    var workspaceSession by remember { mutableStateOf(EphemeralSessionManager.getOrCreateWorkspaceSession()) }
     var pendingNativeCapture by remember { mutableStateOf<Pair<Uri, File>?>(null) }
     var pendingBridgeCapture by remember { mutableStateOf<Pair<Uri, File>?>(null) }
     val geotaggedCaptureIds = remember { mutableSetOf<String>() }
@@ -370,7 +271,7 @@ private fun CamExtAppRoot(
         cameraViewModel.runSafeCompatibilityProbe(context)
     }
 
-    // Geotag otomatis ke Google Maps + Firestore setiap kali ada foto baru masuk dari kamera lokal
+    // Geotag otomatis ke peta lokal setiap kali ada foto baru masuk dari kamera lokal
     LaunchedEffect(integratedCaptures) {
         val newest = integratedCaptures.firstOrNull() ?: return@LaunchedEffect
         if (geotaggedCaptureIds.add(newest.id)) {
@@ -405,22 +306,62 @@ private fun CamExtAppRoot(
         cameraViewModel.selectTab(AppTab.CAMERA)
     }
 
-    if (showAccountSheet) {
-        AccountProfileBottomSheet(
-            uiState = registrationState,
-            isUpdatingProfile = isUpdatingProfile,
-            onUpdateDisplayName = registrationViewModel::updateDisplayName,
-            onRetrySync = registrationViewModel::retrySync,
-            onSignOut = {
-                showAccountSheet = false
-                CameraStreamForegroundService.stop(
-                    context = context,
-                    reason = "Sesi inspeksi dihentikan otomatis karena pengguna keluar akun.",
+    if (showSessionInfoDialog) {
+        val activeCreds = RemoteStreamSessionBus.currentEphemeralCredentials()
+        AlertDialog(
+            onDismissRequest = { showSessionInfoDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.VpnKey,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
                 )
-                LocalCameraIntegrationHub.clearCaptures()
-                registrationViewModel.signOut(context)
             },
-            onDismiss = { showAccountSheet = false },
+            title = {
+                Text(text = stringResource(R.string.ephemeral_session_title))
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.ephemeral_session_body),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "Lingkungan: ${remoteUiState.environment.badgeText} (${remoteUiState.projectEnvId})",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Room ID Aktif: ${activeCreds.sessionId}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        workspaceSession = EphemeralSessionManager.rotateWorkspaceSession()
+                        cameraViewModel.appendLog(
+                            "Session",
+                            "Token sesi sementara diputar ulang di RAM (Room: ${workspaceSession.sessionId}).",
+                        )
+                    },
+                    modifier = Modifier.testTag("rotate_ephemeral_session_button"),
+                ) {
+                    Text(text = stringResource(R.string.ephemeral_session_rotate_cta))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSessionInfoDialog = false },
+                    modifier = Modifier.testTag("close_ephemeral_session_dialog_button"),
+                ) {
+                    Text("Tutup")
+                }
+            },
         )
     }
 
@@ -432,10 +373,10 @@ private fun CamExtAppRoot(
         Triple(AppTab.AUDIT, stringResource(R.string.nav_audit), Icons.Filled.FactCheck to Icons.Outlined.FactCheck),
     )
 
-    val subtitleText = when (val reg = registrationState) {
-        is RegistrationUiState.Success -> reg.profile.email.ifBlank { currentUserEmail }
-        is RegistrationUiState.Loading -> "Menyinkronkan akun Google..."
-        else -> currentUserEmail.ifBlank { stringResource(R.string.app_subtitle) }
+    val subtitleText = if (remoteUiState.session.isServiceActive) {
+        "Inspeksi Aktif · ${remoteUiState.session.sessionId}"
+    } else {
+        "${remoteUiState.environment.badgeText} · ${workspaceSession.sessionId}"
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -461,12 +402,12 @@ private fun CamExtAppRoot(
                     },
                     actions = {
                         IconButton(
-                            onClick = { showAccountSheet = true },
-                            modifier = Modifier.testTag("open_account_profile_button"),
+                            onClick = { showSessionInfoDialog = true },
+                            modifier = Modifier.testTag("open_ephemeral_session_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.AccountCircle,
-                                contentDescription = stringResource(R.string.account_profile_cd),
+                                imageVector = Icons.Filled.VpnKey,
+                                contentDescription = stringResource(R.string.ephemeral_session_cd),
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
@@ -674,6 +615,17 @@ private fun CamExtAppRoot(
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 cm?.setPrimaryClip(ClipData.newPlainText("CamExt Web Dashboard Config", syncJson))
                                 remoteViewModel.notifyWebSyncJsonCopied()
+                            } catch (_: Throwable) {
+                            }
+                        },
+                        onGenerateEphemeralSession = remoteViewModel::generateEphemeralSession,
+                        onCopyEphemeralPairingJson = {
+                            try {
+                                remoteViewModel.buildEphemeralPairingJson().onSuccess { pairingJson ->
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("CamExt Ephemeral Pairing", pairingJson))
+                                    remoteViewModel.notifyEphemeralPairingCopied()
+                                }
                             } catch (_: Throwable) {
                             }
                         },

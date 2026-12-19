@@ -55,7 +55,7 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="geo" />
         </intent>
-        <!-- Memungkinkan deteksi aplikasi Google / Google Maps / layanan autentikasi -->
+        <!-- Memungkinkan deteksi Google Maps & layanan lokasi perangkat (FusedLocationProvider) -->
         <package android:name="com.google.android.gms" />
         <package android:name="com.google.android.apps.maps" />
     </queries>
@@ -88,12 +88,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Activity registrasi Google mandiri (dapat dipanggil internal oleh modul lain) -->
-        <activity
-            android:name="com.example.auth.RegistrationActivity"
-            android:exported="false"
-            android:label="@string/auth_title"
-            android:theme="@style/Theme.MyApplication" />
+        <!-- Aplikasi langsung membuka MainActivity tanpa layar login/registrasi Google -->
 
         <!--
             Jembatan Kamera Lokal Otomatis (Standard Android Camera Intent Handler):

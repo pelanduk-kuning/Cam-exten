@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Shield
@@ -124,6 +125,8 @@ fun RemoteSupportScreen(
     onSaveEndpointSettings: () -> Unit,
     onResetEndpointSettings: () -> Unit,
     onCopyWebSyncJson: () -> Unit,
+    onGenerateEphemeralSession: () -> Unit,
+    onCopyEphemeralPairingJson: () -> Unit,
     onSessionIdChange: (String) -> Unit,
     onBearerTokenChange: (String) -> Unit,
     onConsentChange: (Boolean) -> Unit,
@@ -241,13 +244,15 @@ fun RemoteSupportScreen(
                 onEmergencyHoldStop = onEmergencyHoldStop,
             )
 
-            // 4. Konfigurasi Endpoint WSS & Token Ephemeral (terpisah per lingkungan, tidak pernah hardcoded)
+            // 4. Konfigurasi Endpoint WSS & Token Ephemeral (terpisah per lingkungan, tanpa login Gmail)
             EncryptedSessionConfigCard(
                 uiState = uiState,
                 onEndpointChange = onEndpointChange,
                 onWebDashboardUrlChange = onWebDashboardUrlChange,
                 onSaveEndpointSettings = onSaveEndpointSettings,
                 onResetEndpointSettings = onResetEndpointSettings,
+                onGenerateEphemeralSession = onGenerateEphemeralSession,
+                onCopyEphemeralPairingJson = onCopyEphemeralPairingJson,
                 onSessionIdChange = onSessionIdChange,
                 onBearerTokenChange = onBearerTokenChange,
                 onConsentChange = onConsentChange,
@@ -1065,6 +1070,8 @@ private fun EncryptedSessionConfigCard(
     onWebDashboardUrlChange: (String) -> Unit,
     onSaveEndpointSettings: () -> Unit,
     onResetEndpointSettings: () -> Unit,
+    onGenerateEphemeralSession: () -> Unit,
+    onCopyEphemeralPairingJson: () -> Unit,
     onSessionIdChange: (String) -> Unit,
     onBearerTokenChange: (String) -> Unit,
     onConsentChange: (Boolean) -> Unit,
@@ -1200,13 +1207,53 @@ private fun EncryptedSessionConfigCard(
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onGenerateEphemeralSession,
+                    enabled = !locked,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("generate_ephemeral_session_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VpnKey,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Buat Sesi Acak")
+                }
+
+                OutlinedButton(
+                    onClick = onCopyEphemeralPairingJson,
+                    enabled = uiState.sessionId.trim().length >= 4 && uiState.bearerToken.trim().length >= 8,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_ephemeral_pairing_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentCopy,
+                        contentDescription = "Salin pairing kode sesi & token sementara",
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Salin Pairing")
+                }
+            }
+
             OutlinedTextField(
                 value = uiState.sessionId,
                 onValueChange = onSessionIdChange,
                 enabled = !locked,
                 singleLine = true,
-                label = { Text("ID Sesi Inspeksi / Tiket Support") },
-                placeholder = { Text("Contoh: TICKET-2026-001") },
+                label = { Text("Kode Sesi / Room ID Sementara") },
+                placeholder = { Text("Ketuk 'Buat Sesi Acak' atau isi Room ID") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("remote_session_id_input"),
@@ -1220,7 +1267,7 @@ private fun EncryptedSessionConfigCard(
                 visualTransformation = PasswordVisualTransformation(),
                 label = { Text("Token Sesi Sementara (Bearer, min. 8 karakter)") },
                 supportingText = {
-                    Text("Token tidak pernah disimpan ke SharedPreferences/BuildConfig dan hanya berada di RAM saat sesi aktif.")
+                    Text("Tanpa login Gmail: kode ruang & token acak dibuat per sesi, hanya berada di RAM, dan tidak pernah disimpan ke disk.")
                 },
                 modifier = Modifier
                     .fillMaxWidth()

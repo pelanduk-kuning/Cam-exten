@@ -16,6 +16,8 @@ import com.example.config.RuntimeEnvironment
 import com.example.maps.AuthenticatedBackendProxyClient
 import com.example.maps.GoogleMapsHelper
 import com.example.maps.LocationTracker
+import com.example.maps.MapPinSource
+import com.example.maps.MapPinsRepository
 import com.example.ui.CameraExtensionsViewModel
 import com.example.ui.RemoteSupportViewModel
 import com.example.universalcameraextensions.DecompileAuditCatalog
@@ -34,10 +36,13 @@ import com.example.universalcameraextensions.localcamera.LocalCaptureSource
 import com.example.universalcameraextensions.localcamera.LocalIntegrationSyncStatus
 import com.example.universalcameraextensions.remote.CameraStreamForegroundService
 import com.example.universalcameraextensions.remote.EncryptedWebSocketStreamClient
+import com.example.universalcameraextensions.remote.EphemeralSessionCredentials
+import com.example.universalcameraextensions.remote.EphemeralSessionManager
 import com.example.universalcameraextensions.remote.IncomingWebControlCommand
 import com.example.universalcameraextensions.remote.RemoteStreamSessionBus
 import com.example.universalcameraextensions.remote.StreamSessionConfig
 import com.example.universalcameraextensions.remote.WebCommandAction
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -750,6 +755,76 @@ class ExampleRobolectricTest {
         assertTrue(
             "Manifest must declare READ_MEDIA_VISUAL_USER_SELECTED for Android 14+ partial photo access",
             perms.contains("android.permission.READ_MEDIA_VISUAL_USER_SELECTED"),
+        )
+    }
+
+    @Test
+    fun `ephemeral session manager generates unique redacted credentials without google sign in`() {
+        val credsA = EphemeralSessionManager.generateSession(prefix = "INSP")
+        val credsB = EphemeralSessionManager.generateSession(prefix = "INSP")
+
+        assertTrue(credsA.sessionId.startsWith("INSP-"))
+        assertTrue(credsA.sessionToken.length >= 32)
+        assertFalse("Each generated session token must be unique", credsA.sessionToken == credsB.sessionToken)
+        assertFalse(
+            "toString() must redact ephemeral token",
+            credsA.toString().contains(credsA.sessionToken),
+        )
+        assertTrue(credsA.toString().contains("***REDACTED***"))
+        assertTrue(EphemeralSessionManager.validateCredentials(credsA.sessionId, credsA.sessionToken).isSuccess)
+        assertTrue(EphemeralSessionManager.validateCredentials("BAD ID", credsA.sessionToken).isFailure)
+        assertTrue(EphemeralSessionManager.validateCredentials("INSP-1234", "bad token\n").isFailure)
+
+        val remoteVm = RemoteSupportViewModel()
+        remoteVm.generateEphemeralSession()
+        assertTrue(remoteVm.uiState.value.sessionId.startsWith("INSP-"))
+        assertTrue(remoteVm.uiState.value.bearerToken.length >= 32)
+
+        val pairingResult = remoteVm.buildEphemeralPairingJson()
+        assertTrue(pairingResult.isSuccess)
+        val pairingJson = org.json.JSONObject(pairingResult.getOrThrow())
+        assertEquals(EphemeralSessionCredentials.AUTH_MODE_EPHEMERAL, pairingJson.getString("authMode"))
+        assertEquals(remoteVm.uiState.value.sessionId, pairingJson.getString("sessionId"))
+    }
+
+    @Test
+    fun `map pins repository persists and deletes pins locally without google account or firestore`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = MapPinsRepository(context)
+        repo.clearAllPins()
+
+        val pinId = repo.createPin(
+            title = "Titik Uji Lokal",
+            note = "Tanpa login Gmail",
+            latitude = -6.2088,
+            longitude = 106.8456,
+            accuracyMeters = 12.0,
+            source = MapPinSource.MANUAL_PIN,
+        )
+        val saved = repo.observePins().first()
+        assertEquals(1, saved.size)
+        assertEquals(pinId, saved.first().id)
+        assertEquals("Titik Uji Lokal", saved.first().title)
+
+        repo.deletePin(pinId)
+        assertTrue(repo.observePins().first().isEmpty())
+    }
+
+    @Test
+    fun `manifest launches directly without mandatory google registration activity`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pkgInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_ACTIVITIES,
+        )
+        val activityNames = pkgInfo.activities?.map { it.name }.orEmpty()
+        assertFalse(
+            "RegistrationActivity must not be declared when Google Sign-In is removed",
+            activityNames.any { it.contains("RegistrationActivity") },
+        )
+        assertTrue(
+            "MainActivity must remain the direct launcher entry point",
+            activityNames.any { it.endsWith(".MainActivity") },
         )
     }
 }

@@ -4,10 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
 import java.util.Locale
 
 data class GeoPoint(
@@ -33,11 +29,8 @@ enum class MapPinSource(val wireValue: String, val badge: String) {
 }
 
 @Keep
-@IgnoreExtraProperties
 data class MapInspectionPin(
-    @DocumentId
     val id: String = "",
-    val uid: String = "",
     val title: String = "",
     val note: String = "",
     val latitude: Double = 0.0,
@@ -45,8 +38,7 @@ data class MapInspectionPin(
     val accuracyMeters: Double = 0.0,
     val source: String = MapPinSource.MANUAL_PIN.wireValue,
     val captureUri: String? = null,
-    @ServerTimestamp
-    val createdAt: Timestamp? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
 ) {
     val parsedSource: MapPinSource get() = MapPinSource.fromRaw(source)
 

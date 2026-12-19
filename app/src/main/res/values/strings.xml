@@ -62,14 +62,11 @@
     <string name="service_probe_action">Jalankan Probe Lintas Merek</string>
     <string name="service_logs_title">Log Diagnostik Runtime</string>
 
-    <!-- Google Account Registration & Profile -->
-    <string name="auth_title">Daftar dengan Google</string>
-    <string name="auth_subtitle">Masuk atau buat profil otomatis menggunakan akun Gmail resmi Anda tanpa memasukkan kata sandi.</string>
-    <string name="auth_google_cta">Lanjutkan dengan Google</string>
-    <string name="auth_retry_cta">Coba Lagi</string>
-    <string name="auth_sign_out_cta">Keluar dari Akun Google</string>
-    <string name="account_sheet_title">Profil Akun Google</string>
-    <string name="account_profile_cd">Buka profil akun Google</string>
+    <!-- Ephemeral Session Mode (No Google Sign-In Required) -->
+    <string name="ephemeral_session_cd">Lihat info sesi sementara</string>
+    <string name="ephemeral_session_title">Sesi Sementara Aktif (Tanpa Login Gmail)</string>
+    <string name="ephemeral_session_body">CamExt Lab langsung aktif tanpa registrasi atau akun Google. Koneksi Android ke Dashboard Web dan Backend Proxy diamankan dengan kode sesi (Room ID) dan token acak 256-bit yang hanya disimpan sementara di RAM.</string>
+    <string name="ephemeral_session_rotate_cta">Buat Token Baru</string>
 
     <!-- Local Camera Auto-Integration -->
     <string name="local_camera_bridge_label">CamExt Lab Kamera</string>
@@ -92,8 +89,8 @@
     <string name="map_my_location_cta">Lokasi Saya</string>
     <string name="map_save_current_pin_cta">Tandai Lokasi Ini</string>
     <string name="map_open_google_maps_cta">Buka Google Maps</string>
-    <string name="map_key_notice_title">Mode Zero-Secret APK (Tanpa API Key di Klien)</string>
-    <string name="map_key_notice_body">APK ini tidak menanamkan API key Google Maps. Pelacakan GPS, peta taktis interaktif, simpan pin Firestore, tombol Buka Google Maps, serta proxy HTTPS terautentikasi Firebase Auth bekerja aman tanpa rahasia di APK.</string>
+    <string name="map_key_notice_title">Mode Zero-Secret APK (Tanpa API Key &amp; Tanpa Login Gmail)</string>
+    <string name="map_key_notice_body">APK ini tidak menanamkan API key Google Maps dan tidak mewajibkan akun Google. Pelacakan GPS, peta taktis interaktif, penyimpanan pin lokal perangkat, tombol Buka Google Maps, serta proxy HTTPS berbasis token sesi sementara bekerja langsung secara aman.</string>
     <string name="map_saved_pins_title">Titik Lokasi Tersimpan</string>
     <string name="map_empty_pins_hint">Belum ada titik lokasi. Ketuk Tandai Lokasi Ini, ketuk langsung pada peta, atau ambil foto dengan izin lokasi aktif agar titik otomatis tercatat di sini.</string>
 

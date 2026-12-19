@@ -112,8 +112,8 @@ data class StreamSessionConfig(
                 IllegalArgumentException("Token autentikasi sesi minimal 8 karakter dan tidak boleh kosong."),
             )
         }
-        if (cleanToken.contains('\r') || cleanToken.contains('\n')) {
-            return Result.failure(IllegalArgumentException("Token mengandung karakter header tidak valid."))
+        if (cleanToken.any { it.isWhitespace() || it == '\r' || it == '\n' }) {
+            return Result.failure(IllegalArgumentException("Token mengandung spasi atau karakter header tidak valid."))
         }
 
         if (connectTimeoutSeconds !in 3L..30L || writeTimeoutSeconds !in 3L..30L) {

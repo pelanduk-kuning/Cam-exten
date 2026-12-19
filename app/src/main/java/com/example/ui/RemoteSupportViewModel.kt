@@ -12,6 +12,7 @@ import com.example.config.AppEnvironmentValidator
 import com.example.config.ResolvedAppConfig
 import com.example.config.RuntimeEnvironment
 import com.example.universalcameraextensions.remote.CameraStreamForegroundService
+import com.example.universalcameraextensions.remote.EphemeralSessionManager
 import com.example.universalcameraextensions.remote.RemoteSessionSnapshot
 import com.example.universalcameraextensions.remote.RemoteStreamSessionBus
 import com.example.universalcameraextensions.remote.StreamSessionConfig
@@ -251,6 +252,48 @@ class RemoteSupportViewModel : ViewModel() {
 
     fun updateBearerToken(token: String) {
         _uiState.update { it.copy(bearerToken = token, validationError = null) }
+    }
+
+    /**
+     * Membuat kode sesi (Room ID) dan token sesi sementara acak 256-bit di RAM
+     * sebagai pengganti login akun Google/Gmail untuk menghubungkan Android <-> Dashboard Web.
+     */
+    fun generateEphemeralSession() {
+        if (_uiState.value.session.isServiceActive) return
+        val creds = EphemeralSessionManager.generateSession(prefix = "INSP")
+        _uiState.update {
+            it.copy(
+                sessionId = creds.sessionId,
+                bearerToken = creds.sessionToken,
+                validationError = null,
+                configFeedback = "Kode sesi (${creds.sessionId}) & token acak 256-bit dibuat di RAM. Bagikan ke operator Dashboard Web hanya untuk sesi ini.",
+            )
+        }
+    }
+
+    fun buildEphemeralPairingJson(): Result<String> {
+        val state = _uiState.value
+        val validated = EphemeralSessionManager.validateCredentials(
+            sessionId = state.sessionId,
+            sessionToken = state.bearerToken,
+        ).getOrElse { return Result.failure(it) }
+
+        return Result.success(
+            validated.toPairingJson(
+                environment = state.environment.wireName,
+                projectEnvId = state.projectEnvId,
+                wssEndpoint = state.endpointUrl.trim(),
+            ),
+        )
+    }
+
+    fun notifyEphemeralPairingCopied() {
+        _uiState.update {
+            it.copy(
+                configFeedback = "Kode sesi & token sementara (${it.sessionId}) disalin untuk pairing ke Dashboard Web. Token tidak disimpan ke disk.",
+                validationError = null,
+            )
+        }
     }
 
     fun setUserConsent(checked: Boolean) {

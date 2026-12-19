@@ -1,57 +1,33 @@
 package com.example.maps
 
-import com.example.auth.OperationType
-import com.example.auth.handleFirestoreError
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Query
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.awaitClose
+import android.content.Context
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * Repositori Cloud Firestore untuk menyimpan dan memantau titik lokasi / geotag foto
- * pada subkoleksi privat `/users/{uid}/map_pins/{pinId}`.
- *
- * Selalu menerima instance [FirebaseFirestore] bernama yang sudah dikonfigurasi dari `firestore_database_id`.
+ * Repositori lokal privat perangkat (SharedPreferences `MODE_PRIVATE`) untuk menyimpan
+ * titik lokasi & geotag foto kamera secara langsung tanpa memerlukan login akun Google/Gmail.
  */
 class MapPinsRepository(
-    private val firestore: FirebaseFirestore,
+    context: Context,
 ) {
+    private val prefs = context.applicationContext.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE,
+    )
 
-    private fun userPinsCollection(uid: String) =
-        firestore.collection(USERS_COLLECTION).document(uid).collection(MAP_PINS_COLLECTION)
+    private val lock = Any()
+    private val _pins = MutableStateFlow(loadPinsFromDisk())
 
-    fun observeUserPins(uid: String): Flow<List<MapInspectionPin>> = callbackFlow {
-        val path = "$USERS_COLLECTION/$uid/$MAP_PINS_COLLECTION"
-        val registration = userPinsCollection(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(MAX_PINS)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    close(IllegalStateException(handleFirestoreError(error, OperationType.LIST, path), error))
-                    return@addSnapshotListener
-                }
-                val pins = snapshot?.documents?.mapNotNull { doc ->
-                    try {
-                        doc.toObject(
-                            MapInspectionPin::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                        )
-                    } catch (_: Throwable) {
-                        null
-                    }
-                }.orEmpty()
-                trySend(pins)
-            }
-        awaitClose { registration.remove() }
-    }
+    fun observePins(): Flow<List<MapInspectionPin>> = _pins.asStateFlow()
 
     suspend fun createPin(
-        uid: String,
         title: String,
         note: String,
         latitude: Double,
@@ -59,53 +35,104 @@ class MapPinsRepository(
         accuracyMeters: Double,
         source: MapPinSource,
         captureUri: String? = null,
-    ): String {
-        val pinRef = userPinsCollection(uid).document()
-        val path = "$USERS_COLLECTION/$uid/$MAP_PINS_COLLECTION/${pinRef.id}"
+    ): String = withContext(Dispatchers.IO) {
+        val pinId = "pin_${UUID.randomUUID().toString().take(12)}"
         val cleanTitle = title.trim().ifBlank { "Titik Lokasi" }.take(120)
         val cleanNote = note.trim().take(300)
         val clampedLat = latitude.coerceIn(-90.0, 90.0)
         val clampedLng = longitude.coerceIn(-180.0, 180.0)
         val clampedAccuracy = accuracyMeters.coerceIn(0.0, 100000.0)
+        val safeUri = captureUri?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
 
-        val payload = hashMapOf<String, Any>(
-            "uid" to uid,
-            "title" to cleanTitle,
-            "note" to cleanNote,
-            "latitude" to clampedLat,
-            "longitude" to clampedLng,
-            "accuracyMeters" to clampedAccuracy,
-            "source" to source.wireValue,
-            "createdAt" to FieldValue.serverTimestamp(),
+        val newPin = MapInspectionPin(
+            id = pinId,
+            title = cleanTitle,
+            note = cleanNote,
+            latitude = clampedLat,
+            longitude = clampedLng,
+            accuracyMeters = clampedAccuracy,
+            source = source.wireValue,
+            captureUri = safeUri,
+            createdAtMs = System.currentTimeMillis(),
         )
-        captureUri?.trim()?.takeIf { it.isNotEmpty() }?.let { safeUri ->
-            payload["captureUri"] = safeUri.take(1000)
-        }
 
-        try {
-            pinRef.set(payload).await()
-            return pinRef.id
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            throw IllegalStateException(handleFirestoreError(e, OperationType.CREATE, path), e)
+        synchronized(lock) {
+            val updated = (listOf(newPin) + _pins.value).take(MAX_PINS)
+            persistPinsToDisk(updated)
+            _pins.value = updated
+        }
+        pinId
+    }
+
+    suspend fun deletePin(pinId: String) = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            val updated = _pins.value.filterNot { it.id == pinId }
+            persistPinsToDisk(updated)
+            _pins.value = updated
         }
     }
 
-    suspend fun deletePin(uid: String, pinId: String) {
-        val path = "$USERS_COLLECTION/$uid/$MAP_PINS_COLLECTION/$pinId"
-        try {
-            userPinsCollection(uid).document(pinId).delete().await()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            throw IllegalStateException(handleFirestoreError(e, OperationType.DELETE, path), e)
+    suspend fun clearAllPins() = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            prefs.edit().remove(KEY_PINS_JSON).apply()
+            _pins.value = emptyList()
         }
+    }
+
+    private fun loadPinsFromDisk(): List<MapInspectionPin> {
+        val raw = prefs.getString(KEY_PINS_JSON, null)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    add(
+                        MapInspectionPin(
+                            id = id,
+                            title = obj.optString("title", "Titik Lokasi"),
+                            note = obj.optString("note", ""),
+                            latitude = obj.optDouble("latitude", 0.0),
+                            longitude = obj.optDouble("longitude", 0.0),
+                            accuracyMeters = obj.optDouble("accuracyMeters", 0.0),
+                            source = obj.optString("source", MapPinSource.MANUAL_PIN.wireValue),
+                            captureUri = obj.optString("captureUri", "").takeIf { it.isNotBlank() },
+                            createdAtMs = obj.optLong("createdAtMs", 0L),
+                        ),
+                    )
+                }
+            }.sortedByDescending { it.createdAtMs }.take(MAX_PINS)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun persistPinsToDisk(pins: List<MapInspectionPin>) {
+        val array = JSONArray()
+        pins.forEach { pin ->
+            val obj = JSONObject().apply {
+                put("id", pin.id)
+                put("title", pin.title)
+                put("note", pin.note)
+                put("latitude", pin.latitude)
+                put("longitude", pin.longitude)
+                put("accuracyMeters", pin.accuracyMeters)
+                put("source", pin.source)
+                if (!pin.captureUri.isNullOrBlank()) {
+                    put("captureUri", pin.captureUri)
+                }
+                put("createdAtMs", pin.createdAtMs)
+            }
+            array.put(obj)
+        }
+        prefs.edit().putString(KEY_PINS_JSON, array.toString()).apply()
     }
 
     companion object {
-        private const val USERS_COLLECTION = "users"
-        private const val MAP_PINS_COLLECTION = "map_pins"
-        private const val MAX_PINS = 50L
+        private const val PREFS_NAME = "camext_local_map_pins"
+        private const val KEY_PINS_JSON = "pins_json"
+        private const val MAX_PINS = 50
     }
 }

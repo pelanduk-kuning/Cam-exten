@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.auth.mapFriendlyFirestoreError
 import com.example.config.AppEnvironmentConfig
 import com.example.config.RuntimeEnvironment
 import kotlinx.coroutines.CancellationException
@@ -36,12 +35,11 @@ data class MapScreenUiState(
 )
 
 /**
- * ViewModel reaktif per-UID untuk peta GPS zero-key, penyimpanan pin inspeksi di Cloud Firestore,
- * geotag otomatis setiap foto kamera lokal, dan panggilan backend proxy terautentikasi Firebase Auth.
+ * ViewModel reaktif untuk peta GPS zero-key, penyimpanan pin inspeksi lokal pada perangkat,
+ * geotag otomatis setiap foto kamera lokal, dan panggilan backend proxy berbasis token sesi sementara.
  */
 class MapPinsViewModel(
     private val repository: MapPinsRepository,
-    private val scopedUserId: String,
     private val locationTracker: LocationTracker = LocationTracker(),
     private val proxyClient: AuthenticatedBackendProxyClient = AuthenticatedBackendProxyClient(),
 ) : ViewModel() {
@@ -50,7 +48,7 @@ class MapPinsViewModel(
     val uiState: StateFlow<MapScreenUiState> = _uiState.asStateFlow()
 
     init {
-        repository.observeUserPins(scopedUserId)
+        repository.observePins()
             .onEach { pinList ->
                 _uiState.update { state ->
                     val refreshedSelection = state.selectedPin?.let { selected ->
@@ -63,9 +61,8 @@ class MapPinsViewModel(
                 }
             }
             .catch { throwable ->
-                val unwrapped = throwable.cause ?: throwable
                 _uiState.update {
-                    it.copy(errorMessage = mapFriendlyFirestoreError(unwrapped))
+                    it.copy(errorMessage = throwable.localizedMessage ?: "Gagal memuat titik lokasi lokal.")
                 }
             }
             .launchIn(viewModelScope)
@@ -173,7 +170,7 @@ class MapPinsViewModel(
                     it.copy(
                         isResolvingAddress = false,
                         resolvedProxyAddress = address,
-                        statusMessage = "Alamat berhasil diverifikasi lewat backend proxy (Firebase ID Token).",
+                        statusMessage = "Alamat berhasil diverifikasi lewat backend proxy (Token Sesi Sementara).",
                     )
                 }
             }.onFailure { err ->
@@ -217,7 +214,6 @@ class MapPinsViewModel(
             _uiState.update { it.copy(isSavingPin = true, errorMessage = null) }
             try {
                 repository.createPin(
-                    uid = scopedUserId,
                     title = title,
                     note = note,
                     latitude = latitude,
@@ -229,17 +225,16 @@ class MapPinsViewModel(
                 _uiState.update {
                     it.copy(
                         isSavingPin = false,
-                        statusMessage = "Titik '$title' tersimpan ke Cloud Firestore & peta.",
+                        statusMessage = "Titik '$title' tersimpan secara lokal di perangkat & peta.",
                     )
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                val unwrapped = e.cause ?: e
                 _uiState.update {
                     it.copy(
                         isSavingPin = false,
-                        errorMessage = mapFriendlyFirestoreError(unwrapped),
+                        errorMessage = e.localizedMessage ?: "Gagal menyimpan titik lokasi.",
                     )
                 }
             }
@@ -248,7 +243,7 @@ class MapPinsViewModel(
 
     /**
      * Dipanggil otomatis ketika kamera lokal/CameraX menyimpan foto baru.
-     * Bila izin lokasi aktif dan fitur auto-geotag menyala, langsung mencatat koordinat GPS ke peta & Firestore.
+     * Bila izin lokasi aktif dan fitur auto-geotag menyala, langsung mencatat koordinat GPS ke peta lokal.
      */
     fun autoGeotagCameraCapture(
         context: Context,
@@ -267,7 +262,6 @@ class MapPinsViewModel(
 
                 _uiState.update { it.copy(currentLocation = fix) }
                 repository.createPin(
-                    uid = scopedUserId,
                     title = displayName.substringBeforeLast('.').ifBlank { "Foto Kamera" },
                     note = sourceDescription,
                     latitude = fix.latitude,
@@ -277,7 +271,7 @@ class MapPinsViewModel(
                     captureUri = captureUri,
                 )
                 _uiState.update {
-                    it.copy(statusMessage = "Foto '$displayName' otomatis ditandai di Google Maps (${fix.formattedCoordinates}).")
+                    it.copy(statusMessage = "Foto '$displayName' otomatis ditandai di peta (${fix.formattedCoordinates}).")
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -290,7 +284,7 @@ class MapPinsViewModel(
     fun deletePin(pinId: String) {
         viewModelScope.launch {
             try {
-                repository.deletePin(scopedUserId, pinId)
+                repository.deletePin(pinId)
                 _uiState.update { state ->
                     state.copy(
                         selectedPin = if (state.selectedPin?.id == pinId) null else state.selectedPin,
@@ -300,9 +294,8 @@ class MapPinsViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                val unwrapped = e.cause ?: e
                 _uiState.update {
-                    it.copy(errorMessage = mapFriendlyFirestoreError(unwrapped))
+                    it.copy(errorMessage = e.localizedMessage ?: "Gagal menghapus titik lokasi.")
                 }
             }
         }

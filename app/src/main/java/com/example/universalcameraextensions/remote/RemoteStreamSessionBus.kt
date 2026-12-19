@@ -63,6 +63,8 @@ object RemoteStreamSessionBus {
 
     // Token hanya berada sesaat di RAM hingga service memanggil onForegroundServiceStarted()
     private val pendingConfig = AtomicReference<StreamSessionConfig?>(null)
+    // Kredensial sesi sementara aktif (hanya di RAM, tidak pernah masuk ke snapshot UI/log/disk)
+    private val activeSessionCredentials = AtomicReference<EphemeralSessionCredentials?>(null)
 
     private val _snapshot = MutableStateFlow(RemoteSessionSnapshot())
     val snapshot: StateFlow<RemoteSessionSnapshot> = _snapshot.asStateFlow()
@@ -140,6 +142,12 @@ object RemoteStreamSessionBus {
     internal fun onForegroundServiceStarted(): Boolean {
         val config = pendingConfig.getAndSet(null) ?: return false
         val validated = config.validate().getOrNull() ?: return false
+        activeSessionCredentials.set(
+            EphemeralSessionCredentials(
+                sessionId = config.sessionId.trim(),
+                sessionToken = config.bearerToken.trim(),
+            ),
+        )
         _snapshot.update {
             it.copy(
                 isServiceActive = true,
@@ -161,6 +169,14 @@ object RemoteStreamSessionBus {
         streamClient.connect(config)
         return true
     }
+
+    /**
+     * Mengembalikan kredensial sesi sementara yang sedang aktif (atau sesi ruang kerja in-memory)
+     * agar [com.example.maps.AuthenticatedBackendProxyClient] dapat mengautentikasi request HTTPS
+     * tanpa memerlukan login Google/Gmail.
+     */
+    fun currentEphemeralCredentials(): EphemeralSessionCredentials =
+        activeSessionCredentials.get() ?: EphemeralSessionManager.getOrCreateWorkspaceSession()
 
     /**
      * Memvalidasi dan mengeksekusi perintah kontrol dari Dashboard Web (STOP, MUTE, UNMUTE, SWITCH_CAMERA).
@@ -396,6 +412,7 @@ object RemoteStreamSessionBus {
         finalReceipt: WebCommandReceipt? = null,
     ) {
         pendingConfig.set(null)
+        activeSessionCredentials.set(null)
         _snapshot.update {
             it.copy(
                 isServiceActive = false,

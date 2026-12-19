@@ -5,14 +5,14 @@ import android.util.Log
 import com.example.config.AppEnvironmentConfig
 import com.example.config.AppEnvironmentValidator
 import com.example.config.RuntimeEnvironment
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.example.universalcameraextensions.remote.EphemeralSessionCredentials
+import com.example.universalcameraextensions.remote.EphemeralSessionManager
+import com.example.universalcameraextensions.remote.RemoteStreamSessionBus
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
@@ -21,25 +21,27 @@ import org.json.JSONObject
 
 /**
  * Klien HTTPS untuk berkomunikasi dengan backend/proxy server tanpa menanamkan
- * API key pihak ketiga (seperti Google Maps Geocoding/Places API key) di dalam APK.
+ * API key pihak ketiga (seperti Google Maps Geocoding/Places API key) di dalam APK
+ * dan tanpa mewajibkan login akun Google/Gmail.
  *
  * Alur aman:
  * 1. Endpoint divalidasi oleh [AppEnvironmentValidator] sesuai lingkungan aktif (debug/staging vs release/production).
- * 2. Klien Android memperoleh Firebase Auth ID Token jangka pendek di RAM untuk pengguna yang login.
- * 3. Klien mengirim request HTTPS + header `Authorization: Bearer <firebase-id-token>` + `X-App-Environment`
- *    ke backend proxy yang memverifikasi token lewat Firebase Admin SDK.
+ * 2. Klien Android memakai kredensial sesi sementara in-memory ([EphemeralSessionCredentials])
+ *    dari sesi inspeksi aktif atau sesi ruang kerja acak per peluncuran.
+ * 3. Klien mengirim request HTTPS + header `Authorization: Bearer <ephemeral-session-token>`,
+ *    `X-Auth-Mode: ephemeral_session`, `X-Session-Id`, dan `X-App-Environment`.
  */
 class AuthenticatedBackendProxyClient(
     private val httpClient: OkHttpClient = defaultSecureClient(),
     private val environment: RuntimeEnvironment = AppEnvironmentConfig.currentBuildEnvironment,
     private val projectEnvId: String = AppEnvironmentConfig.currentBuildProjectEnvId,
-    private val idTokenProvider: suspend () -> String? = {
-        Firebase.auth.currentUser?.getIdToken(false)?.await()?.token
+    private val sessionProvider: suspend () -> EphemeralSessionCredentials? = {
+        RemoteStreamSessionBus.currentEphemeralCredentials()
     },
 ) {
 
     /**
-     * Meminta informasi alamat / label lokasi dari backend proxy terautentikasi.
+     * Meminta informasi alamat / label lokasi dari backend proxy menggunakan token sesi sementara.
      * Contoh endpoint server yang diharapkan: `GET <proxyBaseUrl>/v1/geocode?lat=-6.2088&lng=106.8456`
      */
     suspend fun reverseGeocodeViaProxy(
@@ -52,19 +54,26 @@ class AuthenticatedBackendProxyClient(
             return Result.failure(IllegalArgumentException("Koordinat GPS tidak valid."))
         }
 
-        val firebaseIdToken = try {
-            idTokenProvider()?.trim()
+        val rawSession = try {
+            sessionProvider()
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {
-            Log.w(TAG, "Gagal mengambil Firebase ID Token: ${e.javaClass.simpleName}")
+            Log.w(TAG, "Gagal mengambil kredensial sesi sementara: ${e.javaClass.simpleName}")
             null
         }
 
-        if (firebaseIdToken.isNullOrBlank()) {
+        if (rawSession == null) {
             return Result.failure(
-                IllegalStateException("Sesi Firebase Auth tidak tersedia. Silakan masuk ulang dengan akun Google."),
+                IllegalStateException("Token sesi sementara belum tersedia. Buat kode sesi acak di tab Remote terlebih dahulu."),
             )
+        }
+
+        val validatedSession = EphemeralSessionManager.validateCredentials(
+            sessionId = rawSession.sessionId,
+            sessionToken = rawSession.sessionToken,
+        ).getOrElse { err ->
+            return Result.failure(IllegalStateException(err.message ?: "Kredensial sesi sementara tidak valid."))
         }
 
         val requestUrl = Uri.parse(validatedBase)
@@ -81,7 +90,9 @@ class AuthenticatedBackendProxyClient(
                 val request = Request.Builder()
                     .url(requestUrl)
                     .get()
-                    .header("Authorization", "Bearer $firebaseIdToken")
+                    .header("Authorization", "Bearer ${validatedSession.sessionToken}")
+                    .header("X-Auth-Mode", EphemeralSessionCredentials.AUTH_MODE_EPHEMERAL)
+                    .header("X-Session-Id", validatedSession.sessionId)
                     .header("X-App-Environment", environment.wireName)
                     .header("X-Project-Env-Id", projectEnvId)
                     .header("Accept", "application/json")
@@ -91,7 +102,7 @@ class AuthenticatedBackendProxyClient(
                     val bodyText = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(
-                            IOException("Backend proxy menolak request (HTTP ${response.code}). Pastikan server memverifikasi Firebase ID Token & lingkungan ${environment.wireName}."),
+                            IOException("Backend proxy menolak request (HTTP ${response.code}). Pastikan server menerima token sesi sementara & lingkungan ${environment.wireName}."),
                         )
                     }
                     val parsedAddress = parseAddressFromJson(bodyText)
