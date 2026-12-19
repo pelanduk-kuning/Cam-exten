@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CamExt Lab — Web Inspection Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>CamExt Lab Dashboard</h1>
+          <p class="subtitle">Mode Inspeksi Terkunci via Web · Tanpa Login Gmail</p>
+        </div>
+      </div>
+      <div class="env-badges">
+        <span id="envBadge" class="pill pill-amber">MEMUAT...</span>
+        <span id="projectBadge" class="pill pill-cyan">ID: -</span>
+      </div>
+    </header>
+
+    <main class="grid-layout">
+      <!-- Kolom Kiri: Live Camera Viewport & Kontrol Inspeksi -->
+      <section class="panel viewport-panel">
+        <div class="panel-header">
+          <h2>Pratinjau Kamera Langsung</h2>
+          <div class="hud-pills">
+            <span id="connectionPill" class="pill pill-muted">TERPUTUS</span>
+            <span id="lensPill" class="pill pill-cyan">LENSA: REAR</span>
+            <span id="framePill" class="pill pill-muted">FRAMES: 0</span>
+          </div>
+        </div>
+
+        <div class="camera-stage">
+          <img id="cameraFrameImg" alt="Live stream kamera inspeksi CamExt Lab" hidden />
+          <div id="cameraPlaceholder" class="camera-placeholder">
+            <div class="placeholder-icon" aria-hidden="true">◉</div>
+            <p id="placeholderTitle" class="placeholder-title">Menunggu Koneksi Perangkat Android</p>
+            <p id="placeholderHint" class="placeholder-hint">
+              Hubungkan kode sesi (Room ID) &amp; token sementara yang sama di HP Android dan Dashboard ini.
+            </p>
+          </div>
+        </div>
+
+        <div class="controls-section">
+          <div class="controls-header">
+            <h3>Kontrol Inspeksi Terotorisasi</h3>
+            <span id="lockStatusText" class="mono-note">Menunggu sesi aktif</span>
+          </div>
+          <div class="control-grid">
+            <button id="btnMute" class="btn btn-amber" type="button" disabled>Jeda / Mute</button>
+            <button id="btnUnmute" class="btn btn-emerald" type="button" disabled>Lanjutkan / Unmute</button>
+            <button id="btnLensBack" class="btn btn-outline" type="button" disabled>Kamera Belakang</button>
+            <button id="btnLensFront" class="btn btn-outline" type="button" disabled>Kamera Depan</button>
+            <button id="btnStop" class="btn btn-danger btn-span-full" type="button" disabled>
+              Hentikan Sesi Inspeksi (STOP)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Kolom Kanan: Endpoint Aktif, Pairing Sesi Sementara, dan Log -->
+      <aside class="side-column">
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Endpoint Aktif Server Ini</h2>
+            <span id="tlsBadge" class="pill pill-emerald">AUTO</span>
+          </div>
+          <p class="helper-text">
+            Salin alamat di bawah ke aplikasi Android <strong>CamExt Lab → Tab Remote</strong> (dan Tab Peta jika memakai Backend Proxy).
+          </p>
+          <div class="endpoint-box">
+            <label for="activeWssDisplay">Endpoint WebSocket Android (<code>wss://</code>)</label>
+            <div class="copy-row">
+              <input id="activeWssDisplay" type="text" readonly />
+              <button id="btnCopyWss" class="btn btn-outline btn-sm" type="button">Salin</button>
+            </div>
+          </div>
+          <div class="endpoint-box">
+            <label for="activeProxyDisplay">URL Dashboard / Backend Proxy (<code>https://</code>)</label>
+            <div class="copy-row">
+              <input id="activeProxyDisplay" type="text" readonly />
+              <button id="btnCopyProxy" class="btn btn-outline btn-sm" type="button">Salin</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Pairing Sesi Sementara</h2>
+            <span class="pill pill-muted">RAM ONLY</span>
+          </div>
+
+          <div class="field-group">
+            <label for="pairingJsonInput">Tempel JSON dari tombol "Salin Pairing" Android (Opsional)</label>
+            <textarea
+              id="pairingJsonInput"
+              rows="3"
+              placeholder='{"authMode":"ephemeral_session","sessionId":"INSP-...","sessionToken":"..."}'
+            ></textarea>
+            <div class="button-row">
+              <button id="btnApplyPairing" class="btn btn-outline btn-sm" type="button">Terapkan JSON Pairing</button>
+              <button id="btnGenerateSession" class="btn btn-outline btn-sm" type="button">Buat Sesi Acak</button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="sessionIdInput">Kode Sesi / Room ID</label>
+            <input id="sessionIdInput" type="text" autocomplete="off" placeholder="Contoh: INSP-4K8P-9X2M" />
+          </div>
+
+          <div class="field-group">
+            <label for="sessionTokenInput">Token Sesi Sementara (min. 8 karakter)</label>
+            <input id="sessionTokenInput" type="password" autocomplete="off" placeholder="Token acak dari sesi ini" />
+          </div>
+
+          <div class="button-row">
+            <button id="btnConnect" class="btn btn-primary" type="button">Hubungkan Sesi</button>
+            <button id="btnDisconnect" class="btn btn-outline" type="button" disabled>Putuskan</button>
+          </div>
+          <p id="pairingFeedback" class="feedback-banner" hidden></p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Log Konfirmasi &amp; Event</h2>
+            <button id="btnClearLog" class="btn btn-ghost btn-sm" type="button">Bersihkan</button>
+          </div>
+          <ul id="eventLogList" class="event-log" aria-live="polite"></ul>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -22,3 +22,5 @@ debug.keystore
 *.jks
 .android-preview/
 *-debug.log
+node_modules/
+web-dashboard/node_modules/

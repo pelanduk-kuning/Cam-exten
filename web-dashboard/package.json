@@ -1,0 +1,17 @@
+{
+  "name": "camext-web-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CamExt Lab Web-Controlled Inspection Dashboard & Encrypted WebSocket Relay (Railway Ready)",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/server.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
