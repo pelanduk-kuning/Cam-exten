@@ -60,10 +60,32 @@ data class PermissionSnapshot(
                 Manifest.permission.READ_EXTERNAL_STORAGE
             }
 
-        fun requiredPermissions(): Array<String> = arrayOf(
-            Manifest.permission.CAMERA,
-            requiredMediaPermission(),
-        )
+        fun requiredPermissions(): Array<String> = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.CAMERA,
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            else -> arrayOf(
+                Manifest.permission.CAMERA,
+                requiredMediaPermission(),
+            )
+        }
+
+        fun hasMediaAccess(context: Context): Boolean {
+            val fullGranted = ContextCompat.checkSelfPermission(
+                context,
+                requiredMediaPermission(),
+            ) == PackageManager.PERMISSION_GRANTED
+            if (fullGranted) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                return ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+            return false
+        }
     }
 }
 
@@ -197,10 +219,7 @@ class CameraExtensionsViewModel : ViewModel() {
     fun refreshPermissions(context: Context) {
         val mediaPerm = PermissionSnapshot.requiredMediaPermission()
         val precheck = autoIntegrator.precheckBeforeInvocation(context)
-        val mediaGranted = ContextCompat.checkSelfPermission(
-            context,
-            mediaPerm,
-        ) == PackageManager.PERMISSION_GRANTED
+        val mediaGranted = PermissionSnapshot.hasMediaAccess(context)
 
         _uiState.update {
             it.copy(
@@ -217,7 +236,16 @@ class CameraExtensionsViewModel : ViewModel() {
     fun onPermissionRequestResult(results: Map<String, Boolean>) {
         val mediaPerm = PermissionSnapshot.requiredMediaPermission()
         val cam = results[Manifest.permission.CAMERA] ?: _uiState.value.permissions.cameraGranted
-        val media = results[mediaPerm] ?: _uiState.value.permissions.mediaGranted
+        val fullMedia = results[mediaPerm] == true
+        val partialMedia = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            results[Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED] == true
+        val media = when {
+            fullMedia || partialMedia -> true
+            results.containsKey(mediaPerm) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    results.containsKey(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)) -> false
+            else -> _uiState.value.permissions.mediaGranted
+        }
         _uiState.update {
             it.copy(
                 permissions = PermissionSnapshot(
@@ -229,7 +257,7 @@ class CameraExtensionsViewModel : ViewModel() {
         }
         appendLog(
             tag = "Permission",
-            message = "CAMERA=${if (cam) "GRANTED" else "DENIED"}, ${mediaPerm.substringAfterLast('.')}=${if (media) "GRANTED" else "DENIED"}",
+            message = "CAMERA=${if (cam) "GRANTED" else "DENIED"}, MEDIA=${if (media) "GRANTED" else "DENIED"}",
             isWarning = !cam,
         )
     }

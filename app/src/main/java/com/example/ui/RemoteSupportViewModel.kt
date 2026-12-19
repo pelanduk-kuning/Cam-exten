@@ -7,6 +7,10 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.config.AppEnvironmentConfig
+import com.example.config.AppEnvironmentValidator
+import com.example.config.ResolvedAppConfig
+import com.example.config.RuntimeEnvironment
 import com.example.universalcameraextensions.remote.CameraStreamForegroundService
 import com.example.universalcameraextensions.remote.RemoteSessionSnapshot
 import com.example.universalcameraextensions.remote.RemoteStreamSessionBus
@@ -19,20 +23,25 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 
 data class RemoteSupportUiState(
+    val environment: RuntimeEnvironment = AppEnvironmentConfig.currentBuildEnvironment,
+    val projectEnvId: String = AppEnvironmentConfig.currentBuildProjectEnvId,
     val cameraPermissionGranted: Boolean = false,
     val hasHardwareCamera: Boolean = true,
     val notificationPermissionGranted: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU,
     val permissionDeniedOnce: Boolean = false,
     val showRationaleDialog: Boolean = false,
-    val endpointUrl: String = "wss://inspect.example.com/ws/camera",
-    val sessionId: String = "INSPECT-001",
+    val endpointUrl: String = AppEnvironmentConfig.currentBuildDefaultWssEndpoint,
+    val webDashboardUrl: String = AppEnvironmentConfig.currentBuildDefaultWebDashboardUrl,
+    val isEndpointOverriddenLocally: Boolean = false,
+    val sessionId: String = "",
     val bearerToken: String = "",
     val userConsentChecked: Boolean = false,
     val validationError: String? = null,
+    val configFeedback: String? = null,
     val session: RemoteSessionSnapshot = RemoteSessionSnapshot(),
 ) {
     val isEndpointEncrypted: Boolean
-        get() = endpointUrl.trim().lowercase().startsWith("wss://")
+        get() = AppEnvironmentValidator.validateWssEndpoint(endpointUrl, environment).isSuccess
 
     val isLocalControlsLocked: Boolean
         get() = session.isServiceActive && session.webControlledLockActive
@@ -43,12 +52,13 @@ data class RemoteSupportUiState(
             userConsentChecked &&
             !session.isServiceActive &&
             isEndpointEncrypted &&
-            sessionId.isNotBlank() &&
+            sessionId.trim().isNotBlank() &&
             bearerToken.trim().length >= 8
 }
 
 /**
  * ViewModel reaktif (StateFlow) untuk kontrol transparan kamera akses jarak jauh:
+ * - Memisahkan konfigurasi endpoint & identifikasi proyek antar-lingkungan (Debug/Staging vs Release/Prod).
  * - Mengelola izin CAMERA + POST_NOTIFICATIONS beserta rationale & deteksi pencabutan izin.
  * - Menyinkronkan state UI dengan CameraStreamForegroundService (tombol Jeda/Hentikan di notifikasi).
  * - Tidak menyimpan token sesi ke disk; token hanya dipakai di memori saat sesi dimulai lalu dibersihkan.
@@ -64,6 +74,19 @@ class RemoteSupportViewModel : ViewModel() {
                 _uiState.update { it.copy(session = snapshot) }
             }
             .launchIn(viewModelScope)
+    }
+
+    fun loadEnvironmentConfig(context: Context) {
+        val resolved = AppEnvironmentConfig.load(context)
+        _uiState.update {
+            it.copy(
+                environment = resolved.environment,
+                projectEnvId = resolved.projectEnvId,
+                endpointUrl = resolved.wssEndpointUrl,
+                webDashboardUrl = resolved.webDashboardUrl,
+                isEndpointOverriddenLocally = resolved.isWssOverriddenLocally || resolved.isWebDashboardOverriddenLocally,
+            )
+        }
     }
 
     fun refreshPermissions(context: Context) {
@@ -82,8 +105,7 @@ class RemoteSupportViewModel : ViewModel() {
         }
 
         val hasCameraFeature = try {
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ||
-                context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA)
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
         } catch (_: Throwable) {
             false
         }
@@ -136,11 +158,95 @@ class RemoteSupportViewModel : ViewModel() {
     }
 
     fun updateEndpointUrl(url: String) {
-        _uiState.update { it.copy(endpointUrl = url, validationError = null) }
+        _uiState.update { it.copy(endpointUrl = url.take(260), validationError = null, configFeedback = null) }
+    }
+
+    fun updateWebDashboardUrl(url: String) {
+        _uiState.update { it.copy(webDashboardUrl = url.take(260), validationError = null, configFeedback = null) }
+    }
+
+    fun saveEndpointSettings(context: Context) {
+        val state = _uiState.value
+        val wssResult = AppEnvironmentConfig.saveWssEndpointOverride(
+            context = context,
+            rawWssUrl = state.endpointUrl,
+            environment = state.environment,
+        )
+        if (wssResult.isFailure) {
+            _uiState.update {
+                it.copy(
+                    validationError = wssResult.exceptionOrNull()?.message ?: "Endpoint WSS tidak valid.",
+                    configFeedback = null,
+                )
+            }
+            return
+        }
+
+        val dashResult = AppEnvironmentConfig.saveWebDashboardOverride(
+            context = context,
+            rawDashboardUrl = state.webDashboardUrl,
+            environment = state.environment,
+        )
+        if (dashResult.isFailure) {
+            _uiState.update {
+                it.copy(
+                    validationError = dashResult.exceptionOrNull()?.message ?: "URL Dashboard Web tidak valid.",
+                    configFeedback = null,
+                )
+            }
+            return
+        }
+
+        val updated = dashResult.getOrThrow()
+        _uiState.update {
+            it.copy(
+                endpointUrl = updated.wssEndpointUrl,
+                webDashboardUrl = updated.webDashboardUrl,
+                isEndpointOverriddenLocally = updated.isWssOverriddenLocally || updated.isWebDashboardOverriddenLocally,
+                validationError = null,
+                configFeedback = "Pengaturan endpoint tersimpan untuk lingkungan ${updated.environment.badgeText} (tanpa secret).",
+            )
+        }
+    }
+
+    fun resetEndpointSettings(context: Context) {
+        val reset = AppEnvironmentConfig.resetToBuildDefaults(context, _uiState.value.environment)
+        _uiState.update {
+            it.copy(
+                environment = reset.environment,
+                projectEnvId = reset.projectEnvId,
+                endpointUrl = reset.wssEndpointUrl,
+                webDashboardUrl = reset.webDashboardUrl,
+                isEndpointOverriddenLocally = false,
+                validationError = null,
+                configFeedback = "Konfigurasi dikembalikan ke nilai build ${reset.environment.badgeText}.",
+            )
+        }
+    }
+
+    fun buildWebDashboardSyncJson(context: Context): String {
+        val loaded = AppEnvironmentConfig.load(context, _uiState.value.environment)
+        val current = ResolvedAppConfig(
+            environment = _uiState.value.environment,
+            projectEnvId = _uiState.value.projectEnvId,
+            wssEndpointUrl = _uiState.value.endpointUrl.trim(),
+            backendProxyUrl = loaded.backendProxyUrl,
+            webDashboardUrl = _uiState.value.webDashboardUrl.trim(),
+        )
+        return AppEnvironmentConfig.exportWebDashboardSyncJson(current)
+    }
+
+    fun notifyWebSyncJsonCopied() {
+        _uiState.update {
+            it.copy(
+                configFeedback = "JSON sinkronisasi lingkungan ${it.environment.badgeText} (tanpa token/secret) disalin ke clipboard untuk Dashboard Web.",
+                validationError = null,
+            )
+        }
     }
 
     fun updateSessionId(sessionId: String) {
-        _uiState.update { it.copy(sessionId = sessionId, validationError = null) }
+        _uiState.update { it.copy(sessionId = sessionId.take(64), validationError = null) }
     }
 
     fun updateBearerToken(token: String) {
@@ -179,6 +285,8 @@ class RemoteSupportViewModel : ViewModel() {
             endpointUrl = state.endpointUrl,
             sessionId = state.sessionId,
             bearerToken = state.bearerToken,
+            environment = state.environment,
+            projectEnvId = state.projectEnvId,
             webControlLockEnabled = true,
         )
 
@@ -188,7 +296,7 @@ class RemoteSupportViewModel : ViewModel() {
             return
         }
 
-        _uiState.update { it.copy(validationError = null) }
+        _uiState.update { it.copy(validationError = null, configFeedback = null) }
         CameraStreamForegroundService.start(context)
     }
 

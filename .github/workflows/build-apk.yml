@@ -41,17 +41,33 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Verify zero embedded API keys in app source & manifest
+      - name: Verify zero embedded API keys or hardcoded endpoints in source
         run: |
-          if grep -rnIE 'AIza[0-9A-Za-z_-]{30,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|com\.google\.android\.geo\.API_KEY|MY_MAPS_API_KEY' app/src/main/; then
-            echo "ERROR: Embedded API key or secret detected in app/src/main/!"
+          if grep -rnIE 'AIza[0-9A-Za-z_-]{30,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|com\.google\.android\.geo\.API_KEY|MY_MAPS_API_KEY' app/src/main/ web-dashboard/; then
+            echo "ERROR: Embedded API key or secret detected!"
+            exit 1
+          fi
+          if grep -rnIE 'wss://inspect\.example\.com|ws://[A-Za-z0-9.-]+|http://[A-Za-z0-9.-]+' app/src/main/java/ web-dashboard/config.js; then
+            echo "ERROR: Hardcoded sample or cleartext endpoint detected in source!"
             exit 1
           fi
 
       - name: Run unit & security verification tests
+        env:
+          CAMEXT_DEBUG_ENV: ${{ vars.CAMEXT_DEBUG_ENV || 'staging' }}
+          CAMEXT_DEBUG_PROJECT_ID: ${{ vars.CAMEXT_DEBUG_PROJECT_ID || 'camext-staging' }}
+          CAMEXT_DEBUG_WSS_ENDPOINT: ${{ vars.CAMEXT_DEBUG_WSS_ENDPOINT || '' }}
+          CAMEXT_DEBUG_BACKEND_URL: ${{ vars.CAMEXT_DEBUG_BACKEND_URL || '' }}
+          CAMEXT_DEBUG_WEB_DASHBOARD_URL: ${{ vars.CAMEXT_DEBUG_WEB_DASHBOARD_URL || '' }}
         run: ./gradlew :app:testDebugUnitTest
 
-      - name: Assemble Debug APK
+      - name: Assemble Debug APK (Staging Environment)
+        env:
+          CAMEXT_DEBUG_ENV: ${{ vars.CAMEXT_DEBUG_ENV || 'staging' }}
+          CAMEXT_DEBUG_PROJECT_ID: ${{ vars.CAMEXT_DEBUG_PROJECT_ID || 'camext-staging' }}
+          CAMEXT_DEBUG_WSS_ENDPOINT: ${{ vars.CAMEXT_DEBUG_WSS_ENDPOINT || '' }}
+          CAMEXT_DEBUG_BACKEND_URL: ${{ vars.CAMEXT_DEBUG_BACKEND_URL || '' }}
+          CAMEXT_DEBUG_WEB_DASHBOARD_URL: ${{ vars.CAMEXT_DEBUG_WEB_DASHBOARD_URL || '' }}
         run: ./gradlew :app:assembleDebug
 
       - name: Upload Debug APK artifact

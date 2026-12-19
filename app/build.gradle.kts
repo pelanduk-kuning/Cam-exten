@@ -1,5 +1,22 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
+fun resolveBuildParam(
+  providers: ProviderFactory,
+  envName: String,
+  propName: String,
+  fallback: String,
+): String {
+  val raw = providers.environmentVariable(envName).orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: providers.gradleProperty(propName).orNull?.takeIf { it.isNotBlank() }
+    ?: fallback
+  return raw.trim()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+    .replace("\n", "")
+    .replace("\r", "")
+}
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -45,11 +62,59 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      // Parameter lingkungan rilis dibaca dari CI environment variables / Gradle properties (-P), bukan hardcoded
+      buildConfigField("String", "APP_ENVIRONMENT", "\"production\"")
+      buildConfigField(
+        "String",
+        "PROJECT_ENV_ID",
+        "\"${resolveBuildParam(providers, "CAMEXT_RELEASE_PROJECT_ID", "camext.release.projectId", "camext-production")}\"",
+      )
+      buildConfigField(
+        "String",
+        "DEFAULT_WSS_ENDPOINT",
+        "\"${resolveBuildParam(providers, "CAMEXT_RELEASE_WSS_ENDPOINT", "camext.release.wssEndpoint", "")}\"",
+      )
+      buildConfigField(
+        "String",
+        "DEFAULT_BACKEND_PROXY_URL",
+        "\"${resolveBuildParam(providers, "CAMEXT_RELEASE_BACKEND_URL", "camext.release.backendUrl", "")}\"",
+      )
+      buildConfigField(
+        "String",
+        "DEFAULT_WEB_DASHBOARD_URL",
+        "\"${resolveBuildParam(providers, "CAMEXT_RELEASE_WEB_DASHBOARD_URL", "camext.release.webDashboardUrl", "")}\"",
+      )
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      // Parameter lingkungan pengujian (debug/staging) terpisah dari rilis
+      buildConfigField(
+        "String",
+        "APP_ENVIRONMENT",
+        "\"${resolveBuildParam(providers, "CAMEXT_DEBUG_ENV", "camext.debug.env", "staging")}\"",
+      )
+      buildConfigField(
+        "String",
+        "PROJECT_ENV_ID",
+        "\"${resolveBuildParam(providers, "CAMEXT_DEBUG_PROJECT_ID", "camext.debug.projectId", "camext-staging")}\"",
+      )
+      buildConfigField(
+        "String",
+        "DEFAULT_WSS_ENDPOINT",
+        "\"${resolveBuildParam(providers, "CAMEXT_DEBUG_WSS_ENDPOINT", "camext.debug.wssEndpoint", "")}\"",
+      )
+      buildConfigField(
+        "String",
+        "DEFAULT_BACKEND_PROXY_URL",
+        "\"${resolveBuildParam(providers, "CAMEXT_DEBUG_BACKEND_URL", "camext.debug.backendUrl", "")}\"",
+      )
+      buildConfigField(
+        "String",
+        "DEFAULT_WEB_DASHBOARD_URL",
+        "\"${resolveBuildParam(providers, "CAMEXT_DEBUG_WEB_DASHBOARD_URL", "camext.debug.webDashboardUrl", "")}\"",
+      )
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -78,6 +143,7 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("MAPS_API_KEY")
   ignoreList.add("GEMINI_API_KEY")
+  ignoreList.add("CAMEXT_.*")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

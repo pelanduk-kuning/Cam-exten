@@ -1,5 +1,8 @@
 package com.example
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -89,6 +92,7 @@ import com.example.universalcameraextensions.localcamera.LocalCameraIntegrationH
 import com.example.universalcameraextensions.localcamera.LocalCameraIntentContract
 import com.example.universalcameraextensions.localcamera.LocalCameraSystemObserver
 import com.example.universalcameraextensions.localcamera.LocalCaptureSource
+import com.example.universalcameraextensions.remote.CameraStreamForegroundService
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -168,7 +172,11 @@ private fun AppAuthGate(
                     val db = FirebaseFirestore.getInstance(
                         app.getString(R.string.firestore_database_id),
                     )
-                    RegistrationViewModel(GoogleRegistrationRepository(db), scopedUserId = null)
+                    RegistrationViewModel(
+                        repository = GoogleRegistrationRepository(db),
+                        scopedUserId = null,
+                        autoSyncAfterInteractiveAuth = false,
+                    )
                 }
             },
         )
@@ -183,7 +191,7 @@ private fun AppAuthGate(
                 uiState = regState,
                 onGoogleSignInClick = { unauthRegVm.startGoogleRegistration(context) },
                 onRetryClick = { unauthRegVm.startGoogleRegistration(context) },
-                onSilentAuthSuccess = { uid -> unauthRegVm.syncAuthenticatedUser(uid) },
+                onSilentAuthSuccess = {},
                 modifier = Modifier.padding(innerPadding),
             )
         }
@@ -354,6 +362,8 @@ private fun CamExtAppRoot(
     }
 
     LaunchedEffect(Unit) {
+        remoteViewModel.loadEnvironmentConfig(context)
+        mapPinsViewModel.loadEnvironmentConfig(context)
         cameraViewModel.refreshPermissions(context)
         remoteViewModel.refreshPermissions(context)
         mapPinsViewModel.refreshLocationPermission(context)
@@ -403,6 +413,11 @@ private fun CamExtAppRoot(
             onRetrySync = registrationViewModel::retrySync,
             onSignOut = {
                 showAccountSheet = false
+                CameraStreamForegroundService.stop(
+                    context = context,
+                    reason = "Sesi inspeksi dihentikan otomatis karena pengguna keluar akun.",
+                )
+                LocalCameraIntegrationHub.clearCaptures()
                 registrationViewModel.signOut(context)
             },
             onDismiss = { showAccountSheet = false },
@@ -635,6 +650,7 @@ private fun CamExtAppRoot(
                             GoogleMapsHelper.openInGoogleMaps(context, lat, lng, label)
                         },
                         onProxyBaseUrlChange = mapPinsViewModel::updateProxyBaseUrl,
+                        onSaveProxyBaseUrl = { mapPinsViewModel.saveProxyBaseUrlSetting(context) },
                         onResolveProxyAddress = mapPinsViewModel::resolveAddressViaBackendProxy,
                         modifier = Modifier.weight(1f),
                     )
@@ -649,6 +665,18 @@ private fun CamExtAppRoot(
                         },
                         onOpenSettings = onOpenSettings,
                         onEndpointChange = remoteViewModel::updateEndpointUrl,
+                        onWebDashboardUrlChange = remoteViewModel::updateWebDashboardUrl,
+                        onSaveEndpointSettings = { remoteViewModel.saveEndpointSettings(context) },
+                        onResetEndpointSettings = { remoteViewModel.resetEndpointSettings(context) },
+                        onCopyWebSyncJson = {
+                            try {
+                                val syncJson = remoteViewModel.buildWebDashboardSyncJson(context)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("CamExt Web Dashboard Config", syncJson))
+                                remoteViewModel.notifyWebSyncJsonCopied()
+                            } catch (_: Throwable) {
+                            }
+                        },
                         onSessionIdChange = remoteViewModel::updateSessionId,
                         onBearerTokenChange = remoteViewModel::updateBearerToken,
                         onConsentChange = remoteViewModel::setUserConsent,

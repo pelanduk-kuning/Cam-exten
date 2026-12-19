@@ -93,6 +93,7 @@ import com.example.universalcameraextensions.UniversalPreviewAdapter
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -294,6 +295,7 @@ private fun LocalCameraBridgeScreen(
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener(
             {
+                if (!isActive || capturedTempFile != null) return@addListener
                 try {
                     val cameraProvider = providerFuture.get()
                     val preferredSelector = CameraSelector.Builder()
@@ -313,6 +315,7 @@ private fun LocalCameraBridgeScreen(
                         }
                     }
                     controller.getExtensionsManagerSafely(context, cameraProvider) { extManager ->
+                        if (!isActive || capturedTempFile != null) return@getExtensionsManagerSafely
                         try {
                             val resolved = controller.resolveCameraSelectorSafely(
                                 extensionsManager = extManager,
@@ -347,7 +350,10 @@ private fun LocalCameraBridgeScreen(
     DisposableEffect(Unit) {
         onDispose {
             try {
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
+                val future = ProcessCameraProvider.getInstance(context)
+                if (future.isDone) {
+                    future.get().unbindAll()
+                }
             } catch (_: Throwable) {
             }
         }

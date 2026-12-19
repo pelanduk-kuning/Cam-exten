@@ -47,6 +47,7 @@ sealed interface RegistrationUiState {
 class RegistrationViewModel(
     private val repository: GoogleRegistrationRepository,
     private val scopedUserId: String? = null,
+    private val autoSyncAfterInteractiveAuth: Boolean = true,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<RegistrationUiState>(RegistrationUiState.Idle)
@@ -56,6 +57,8 @@ class RegistrationViewModel(
     val isUpdatingProfile: StateFlow<Boolean> = _isUpdatingProfile.asStateFlow()
 
     private var profileObserveJob: Job? = null
+    private var syncJob: Job? = null
+    private var syncInFlightUid: String? = null
     private var lastNewlyRegisteredFlag: Boolean = false
 
     init {
@@ -75,7 +78,13 @@ class RegistrationViewModel(
             _uiState.value = RegistrationUiState.Loading("Membuka dialog pemilihan akun Google...")
             when (val outcome = GoogleAuthManager.signInInteractive(context)) {
                 is GoogleSignInOutcome.Authenticated -> {
-                    syncAuthenticatedUser(outcome.user.uid)
+                    if (autoSyncAfterInteractiveAuth) {
+                        syncAuthenticatedUser(outcome.user.uid)
+                    } else {
+                        _uiState.value = RegistrationUiState.Loading(
+                            "Akun Google terverifikasi. Memuat profil & ruang kerja...",
+                        )
+                    }
                 }
 
                 is GoogleSignInOutcome.Cancelled -> {
@@ -108,28 +117,39 @@ class RegistrationViewModel(
             _uiState.value = RegistrationUiState.Error("UID akun Google tidak valid.", canRetry = true)
             return
         }
+        if (syncJob?.isActive == true && syncInFlightUid == uid) {
+            return
+        }
 
-        viewModelScope.launch {
-            _uiState.value = RegistrationUiState.Loading("Menyinkronkan profil registrasi di Cloud Firestore...")
-            val result = repository.syncOrRegisterGoogleUser(uid)
-            result.onSuccess { syncResult ->
-                lastNewlyRegisteredFlag = syncResult.newlyRegistered
-                val msg = if (syncResult.newlyRegistered) {
-                    "Registrasi akun Google berhasil! Profil baru tersimpan di Cloud Firestore."
-                } else {
-                    "Selamat datang kembali! Profil terverifikasi dimuat dari Cloud Firestore."
+        syncJob?.cancel()
+        syncInFlightUid = uid
+        syncJob = viewModelScope.launch {
+            try {
+                _uiState.value = RegistrationUiState.Loading("Menyinkronkan profil registrasi di Cloud Firestore...")
+                val result = repository.syncOrRegisterGoogleUser(uid)
+                result.onSuccess { syncResult ->
+                    lastNewlyRegisteredFlag = syncResult.newlyRegistered
+                    val msg = if (syncResult.newlyRegistered) {
+                        "Registrasi akun Google berhasil! Profil baru tersimpan di Cloud Firestore."
+                    } else {
+                        "Selamat datang kembali! Profil terverifikasi dimuat dari Cloud Firestore."
+                    }
+                    _uiState.value = RegistrationUiState.Success(
+                        profile = syncResult.profile,
+                        newlyRegistered = syncResult.newlyRegistered,
+                        statusMessage = msg,
+                    )
+                    observeProfileRealtime(uid)
+                }.onFailure { err ->
+                    _uiState.value = RegistrationUiState.Error(
+                        message = mapFriendlyFirestoreError(err),
+                        canRetry = true,
+                    )
                 }
-                _uiState.value = RegistrationUiState.Success(
-                    profile = syncResult.profile,
-                    newlyRegistered = syncResult.newlyRegistered,
-                    statusMessage = msg,
-                )
-                observeProfileRealtime(uid)
-            }.onFailure { err ->
-                _uiState.value = RegistrationUiState.Error(
-                    message = mapFriendlyFirestoreError(err),
-                    canRetry = true,
-                )
+            } finally {
+                if (syncInFlightUid == uid) {
+                    syncInFlightUid = null
+                }
             }
         }
     }
@@ -212,6 +232,9 @@ class RegistrationViewModel(
     }
 
     private fun stopProfileObserver() {
+        syncJob?.cancel()
+        syncJob = null
+        syncInFlightUid = null
         profileObserveJob?.cancel()
         profileObserveJob = null
     }

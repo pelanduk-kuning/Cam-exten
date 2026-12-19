@@ -1,6 +1,8 @@
 package com.example.universalcameraextensions.remote
 
 import android.util.Log
+import com.example.config.AppEnvironmentConfig
+import com.example.config.RuntimeEnvironment
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -66,6 +69,12 @@ class EncryptedWebSocketStreamClient : StreamClient {
     @Volatile
     private var currentWebLockEnabled: Boolean = true
 
+    @Volatile
+    private var currentEnvironment: RuntimeEnvironment = AppEnvironmentConfig.currentBuildEnvironment
+
+    @Volatile
+    private var currentProjectEnvId: String = AppEnvironmentConfig.currentBuildProjectEnvId
+
     override fun connect(config: StreamSessionConfig) {
         val validated = config.validate().getOrElse { error ->
             _connectionState.value = StreamConnectionState.Error(
@@ -83,6 +92,8 @@ class EncryptedWebSocketStreamClient : StreamClient {
         currentHost = validated.host
         currentSessionId = config.sessionId.trim()
         currentWebLockEnabled = config.webControlLockEnabled
+        currentEnvironment = config.environment
+        currentProjectEnvId = config.projectEnvId.trim()
         _framesTransmitted.value = 0L
         _connectionState.value = StreamConnectionState.Connecting(validated.host)
 
@@ -99,6 +110,8 @@ class EncryptedWebSocketStreamClient : StreamClient {
             .url(validated.normalizedUrl)
             .header("Authorization", "Bearer ${config.bearerToken.trim()}")
             .header("X-Session-Id", currentSessionId)
+            .header("X-App-Environment", currentEnvironment.wireName)
+            .header("X-Project-Env-Id", currentProjectEnvId)
             .header("X-Stream-Consent", "foreground-user-approved")
             .header("X-Control-Mode", if (currentWebLockEnabled) "web_locked" else "local_and_web")
             .build()
@@ -108,7 +121,8 @@ class EncryptedWebSocketStreamClient : StreamClient {
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    Log.i(TAG, "Koneksi WSS terenkripsi terbuka ke $currentHost (session=$currentSessionId)")
+                    if (webSocket !== activeSocket) return
+                    Log.i(TAG, "Koneksi WSS terenkripsi terbuka ke $currentHost (env=${currentEnvironment.wireName}, session=$currentSessionId)")
                     _connectionState.value = if (pausedFlag.get()) {
                         StreamConnectionState.Paused(currentHost, currentSessionId)
                     } else {
@@ -117,6 +131,8 @@ class EncryptedWebSocketStreamClient : StreamClient {
                     val startedPayload = JSONObject().apply {
                         put("type", "session_started")
                         put("sessionId", currentSessionId)
+                        put("environment", currentEnvironment.wireName)
+                        put("projectEnvId", currentProjectEnvId)
                         put("consent", "foreground")
                         put("controlMode", if (currentWebLockEnabled) "web_locked" else "local_and_web")
                         put("localControlsLocked", currentWebLockEnabled)
@@ -125,9 +141,11 @@ class EncryptedWebSocketStreamClient : StreamClient {
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (webSocket !== activeSocket) return
                     val parsed = parseWebControlCommand(
                         rawJson = text,
                         expectedSessionId = currentSessionId,
+                        expectedEnvironment = currentEnvironment,
                     )
                     parsed.onSuccess { command ->
                         _incomingCommands.tryEmit(command)
@@ -141,6 +159,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (webSocket !== activeSocket) return
                     if (!closingIntentionally.get()) {
                         _connectionState.value = StreamConnectionState.Error(
                             message = "Koneksi ditutup server (kode $code${if (reason.isNotBlank()) ": $reason" else ""}).",
@@ -152,6 +171,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (webSocket !== activeSocket) return
                     if (closingIntentionally.get()) {
                         _connectionState.value = StreamConnectionState.Idle
                         return
@@ -185,7 +205,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
         }
 
         if (queued) {
-            _framesTransmitted.value = _framesTransmitted.value + 1L
+            _framesTransmitted.update { it + 1L }
         }
         return queued
     }
@@ -229,6 +249,8 @@ class EncryptedWebSocketStreamClient : StreamClient {
             put("type", "control_ack")
             put("commandId", commandId)
             put("sessionId", sessionId)
+            put("environment", currentEnvironment.wireName)
+            put("projectEnvId", currentProjectEnvId)
             put("action", action)
             put("status", status)
             put("detail", detail)
@@ -340,6 +362,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
         fun parseWebControlCommand(
             rawJson: String,
             expectedSessionId: String,
+            expectedEnvironment: RuntimeEnvironment = AppEnvironmentConfig.currentBuildEnvironment,
         ): Result<IncomingWebControlCommand> {
             val trimmed = rawJson.trim()
             if (trimmed.isEmpty() || trimmed.length > MAX_COMMAND_PAYLOAD_CHARS) {
@@ -354,6 +377,13 @@ class EncryptedWebSocketStreamClient : StreamClient {
             val msgType = json.optString("type", "").trim()
             if (msgType.isNotEmpty() && !msgType.equals("control_command", ignoreCase = true) && !msgType.equals("command", ignoreCase = true)) {
                 return Result.failure(IllegalArgumentException("Tipe pesan '$msgType' bukan perintah kontrol."))
+            }
+
+            val incomingEnv = json.optString("environment", "").trim().lowercase()
+            if (incomingEnv.isNotEmpty() && incomingEnv != expectedEnvironment.wireName) {
+                return Result.failure(
+                    SecurityException("Lingkungan perintah web ('$incomingEnv') tidak sesuai dengan build aktif ('${expectedEnvironment.wireName}')."),
+                )
             }
 
             val incomingSessionId = json.optString("sessionId", "").trim()
@@ -389,6 +419,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
                     action = action,
                     targetLens = targetLens,
                     issuedBy = issuedBy,
+                    environment = incomingEnv.ifBlank { expectedEnvironment.wireName },
                 ),
             )
         }

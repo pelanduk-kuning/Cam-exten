@@ -15,8 +15,9 @@
     <!-- Notifikasi runtime (Android 13+ / API 33+) agar status streaming selalu terlihat jelas -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Android 13+ (API 33+): READ_MEDIA_IMAGES otomatis diabaikan pada API <= 32 -->
+    <!-- Android 13+ (API 33+): READ_MEDIA_IMAGES & Android 14+ Selected Photos Access -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
     <!-- Fallback penyimpanan untuk Android 12 ke bawah (opsional) -->
     <uses-permission
@@ -80,7 +81,6 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="@string/app_name"
             android:theme="@style/Theme.MyApplication">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

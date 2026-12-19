@@ -60,8 +60,10 @@ class ExtensionsService : Service() {
         get() = "${applicationContext?.packageName ?: DEFAULT_APP_ID}.permission.BIND_EXTENSIONS"
 
     override fun onBind(intent: Intent?): IBinder {
-        enforceCallerAuthorized()
-        Log.i(TAG, "ExtensionsService berhasil di-bind oleh UID=${Binder.getCallingUid()}")
+        // onBind() berjalan di main thread (bukan transaksi IPC Binder), sehingga proteksi bind
+        // ditegakkan oleh android:exported="false" & signature permission di AndroidManifest.xml.
+        // Validasi Binder.getCallingUid() + checkCallingPermission() tetap dijalankan pada setiap metode IPC Binder.
+        Log.i(TAG, "ExtensionsService di-bind pada proses UID=${Process.myUid()}")
         return binder
     }
 

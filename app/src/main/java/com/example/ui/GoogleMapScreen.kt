@@ -108,6 +108,7 @@ fun GoogleMapScreen(
     onDeletePin: (String) -> Unit,
     onOpenExternalGoogleMaps: (lat: Double, lng: Double, label: String) -> Unit,
     onProxyBaseUrlChange: (String) -> Unit,
+    onSaveProxyBaseUrl: () -> Unit,
     onResolveProxyAddress: (lat: Double, lng: Double) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -213,10 +214,13 @@ fun GoogleMapScreen(
 
             // Kartu komunikasi aman lewat Backend Proxy (autentikasi Firebase Auth ID Token, tanpa API key di APK)
             AuthenticatedProxyCard(
+                environmentBadge = uiState.environment.badgeText,
+                projectEnvId = uiState.projectEnvId,
                 proxyBaseUrl = uiState.proxyBaseUrl,
                 resolvedAddress = uiState.resolvedProxyAddress,
                 isResolving = uiState.isResolvingAddress,
                 onProxyBaseUrlChange = onProxyBaseUrlChange,
+                onSaveProxyBaseUrl = onSaveProxyBaseUrl,
                 onResolveAddress = {
                     onResolveProxyAddress(focusPoint.latitude, focusPoint.longitude)
                 },
@@ -809,10 +813,13 @@ private fun GpsTelemetryAndActionsCard(
 
 @Composable
 private fun AuthenticatedProxyCard(
+    environmentBadge: String,
+    projectEnvId: String,
     proxyBaseUrl: String,
     resolvedAddress: String?,
     isResolving: Boolean,
     onProxyBaseUrlChange: (String) -> Unit,
+    onSaveProxyBaseUrl: () -> Unit,
     onResolveAddress: () -> Unit,
 ) {
     Card(
@@ -828,23 +835,35 @@ private fun AuthenticatedProxyCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.CloudDone,
-                    contentDescription = null,
-                    tint = OpticalCyan,
-                    modifier = Modifier.size(20.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CloudDone,
+                        contentDescription = null,
+                        tint = OpticalCyan,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Backend Proxy Terautentikasi",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
                 Text(
-                    text = "Backend Proxy Terautentikasi (Opsional)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = environmentBadge,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpticalCyan,
                 )
             }
             Text(
-                text = "Alih-alih menanamkan API key di APK, kirim koordinat ke backend HTTPS Anda menggunakan header Authorization: Bearer <Firebase ID Token>.",
+                text = "Lingkungan $projectEnvId: kirim koordinat ke backend HTTPS Anda menggunakan header Authorization: Bearer <Firebase ID Token> tanpa API key di APK.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -854,27 +873,48 @@ private fun AuthenticatedProxyCard(
                 singleLine = true,
                 label = { Text("URL Backend Proxy HTTPS") },
                 placeholder = { Text("https://api.domain-anda.com") },
+                supportingText = {
+                    if (proxyBaseUrl.isBlank()) {
+                        Text("Belum dikonfigurasi di build/pengaturan. Isi URL HTTPS backend untuk fitur reverse-geocode.")
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("proxy_base_url_input"),
             )
-            OutlinedButton(
-                onClick = onResolveAddress,
-                enabled = !isResolving && proxyBaseUrl.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("resolve_proxy_address_button"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isResolving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = onSaveProxyBaseUrl,
+                    enabled = !isResolving,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("save_proxy_base_url_button"),
+                ) {
+                    Text("Simpan URL")
                 }
-                Text("Ambil Alamat via Backend Proxy")
+
+                OutlinedButton(
+                    onClick = onResolveAddress,
+                    enabled = !isResolving && proxyBaseUrl.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("resolve_proxy_address_button"),
+                ) {
+                    if (isResolving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Ambil Alamat via Proxy", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (!resolvedAddress.isNullOrBlank()) {
                 Surface(

@@ -1,6 +1,8 @@
 package com.example.universalcameraextensions.remote
 
-import android.net.Uri
+import com.example.config.AppEnvironmentConfig
+import com.example.config.AppEnvironmentValidator
+import com.example.config.RuntimeEnvironment
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -49,6 +51,7 @@ data class IncomingWebControlCommand(
     val action: WebCommandAction,
     val targetLens: String? = null,
     val issuedBy: String = "web_dashboard",
+    val environment: String? = null,
 )
 
 /**
@@ -68,14 +71,15 @@ data class WebCommandReceipt(
  * CATATAN KEAMANAN KREDENSIAL:
  * - JANGAN PERNAH menanam (hardcode) bearerToken atau API secret permanen di kode sumber,
  *   BuildConfig, atau resource XML.
- * - Token sesi harus berumur pendek (short-lived JWT / OAuth / session token) yang diperoleh
- *   secara dinamis dari backend terautentikasi atau dimasukkan pengguna khusus untuk satu sesi,
- *   hanya disimpan di memori (RAM), dan tidak pernah ditulis ke log.
+ * - Endpoint WSS dan parameter identifikasi proyek dibaca dari [AppEnvironmentConfig]
+ *   (BuildConfig per-lingkungan / pengaturan aplikasi tervalidasi).
  */
 data class StreamSessionConfig(
     val endpointUrl: String,
     val sessionId: String,
     val bearerToken: String,
+    val environment: RuntimeEnvironment = AppEnvironmentConfig.currentBuildEnvironment,
+    val projectEnvId: String = AppEnvironmentConfig.currentBuildProjectEnvId,
     val webControlLockEnabled: Boolean = true,
     val connectTimeoutSeconds: Long = 10L,
     val readTimeoutSeconds: Long = 15L,
@@ -87,30 +91,13 @@ data class StreamSessionConfig(
     )
 
     fun validate(): Result<ValidatedEndpoint> {
-        val trimmedUrl = endpointUrl.trim()
-        if (trimmedUrl.isBlank()) {
-            return Result.failure(IllegalArgumentException("Endpoint WSS wajib diisi."))
-        }
+        val validatedWss = AppEnvironmentValidator.validateWssEndpoint(
+            rawUrl = endpointUrl,
+            environment = environment,
+        ).getOrElse { return Result.failure(it) }
 
-        val parsed = try {
-            Uri.parse(trimmedUrl)
-        } catch (_: Throwable) {
-            null
-        } ?: return Result.failure(IllegalArgumentException("Format URL endpoint tidak valid."))
-
-        val scheme = parsed.scheme?.lowercase().orEmpty()
-        if (scheme != "wss") {
-            return Result.failure(
-                IllegalArgumentException(
-                    "Koneksi tidak terenkripsi ditolak ('$scheme'). Gunakan protokol terenkripsi wss://.",
-                ),
-            )
-        }
-
-        val host = parsed.host?.trim().orEmpty()
-        if (host.isBlank() || host.contains(" ")) {
-            return Result.failure(IllegalArgumentException("Host endpoint WSS tidak valid."))
-        }
+        AppEnvironmentValidator.validateProjectEnvId(projectEnvId)
+            .onFailure { return Result.failure(it) }
 
         val cleanSession = sessionId.trim()
         if (cleanSession.length !in 4..64 || !SESSION_ID_REGEX.matches(cleanSession)) {
@@ -135,8 +122,8 @@ data class StreamSessionConfig(
 
         return Result.success(
             ValidatedEndpoint(
-                normalizedUrl = trimmedUrl,
-                host = host,
+                normalizedUrl = validatedWss.normalizedUrl,
+                host = validatedWss.host,
             ),
         )
     }
@@ -145,7 +132,7 @@ data class StreamSessionConfig(
      * Redaksi token otomatis agar kredensial tidak pernah bocor ke Logcat / crash report.
      */
     override fun toString(): String =
-        "StreamSessionConfig(endpointUrl='$endpointUrl', sessionId='$sessionId', webControlLockEnabled=$webControlLockEnabled, bearerToken='***REDACTED***')"
+        "StreamSessionConfig(env='${environment.wireName}', projectEnvId='$projectEnvId', endpointUrl='$endpointUrl', sessionId='$sessionId', webControlLockEnabled=$webControlLockEnabled, bearerToken='***REDACTED***')"
 
     companion object {
         private val SESSION_ID_REGEX = Regex("^[A-Za-z0-9_-]+$")

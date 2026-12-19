@@ -1,6 +1,8 @@
 package com.example.universalcameraextensions.remote
 
 import androidx.camera.core.CameraSelector
+import com.example.config.AppEnvironmentConfig
+import com.example.config.RuntimeEnvironment
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +29,7 @@ sealed interface WebServiceDirective {
 
 /**
  * Snapshot state bersama antara [CameraStreamForegroundService], Dashboard Web (WSS),
- * dan UI / ViewModel agar status kamera, kunci kontrol web, lensa, mute, serta koneksi selalu sinkron.
+ * dan UI / ViewModel agar status kamera, kunci kontrol web, lingkungan, lensa, mute, serta koneksi selalu sinkron.
  *
  * Token autentikasi TIDAK disimpan dalam snapshot ini agar tidak pernah terpapar ke UI/log.
  */
@@ -36,6 +38,8 @@ data class RemoteSessionSnapshot(
     val webControlledLockActive: Boolean = false,
     val isMuted: Boolean = false,
     val activeLensFacing: Int = CameraSelector.LENS_FACING_BACK,
+    val environment: RuntimeEnvironment = AppEnvironmentConfig.currentBuildEnvironment,
+    val projectEnvId: String = AppEnvironmentConfig.currentBuildProjectEnvId,
     val endpointHost: String = "",
     val sessionId: String = "",
     val connectionState: StreamConnectionState = StreamConnectionState.Idle,
@@ -74,12 +78,11 @@ object RemoteStreamSessionBus {
             connState to frames
         }.onEach { (connState, frames) ->
             _snapshot.update { current ->
+                if (!current.isServiceActive) {
+                    return@update current
+                }
                 val notice = when (connState) {
-                    is StreamConnectionState.Idle -> if (current.isServiceActive) {
-                        "Sesi dihentikan."
-                    } else {
-                        current.statusNotice
-                    }
+                    is StreamConnectionState.Idle -> current.statusNotice
                     is StreamConnectionState.Connecting -> "Menghubungkan TLS (WSS) ke ${connState.host}..."
                     is StreamConnectionState.Connected -> if (current.webControlledLockActive) {
                         "Dikontrol via Web — Mode Inspeksi Aktif (${connState.host}, sesi ${connState.sessionId})."
@@ -119,9 +122,11 @@ object RemoteStreamSessionBus {
             pendingConfig.set(config)
             _snapshot.update {
                 it.copy(
+                    environment = config.environment,
+                    projectEnvId = config.projectEnvId.trim(),
                     endpointHost = validated.host,
                     sessionId = config.sessionId.trim(),
-                    statusNotice = "Konfigurasi tervalidasi (WSS/TLS). Memulai Foreground Service...",
+                    statusNotice = "Konfigurasi [${config.environment.badgeText}] tervalidasi (WSS/TLS). Memulai Foreground Service...",
                 )
             }
         }.onFailure { err ->
@@ -141,11 +146,13 @@ object RemoteStreamSessionBus {
                 webControlledLockActive = config.webControlLockEnabled,
                 isMuted = false,
                 activeLensFacing = CameraSelector.LENS_FACING_BACK,
+                environment = config.environment,
+                projectEnvId = config.projectEnvId.trim(),
                 endpointHost = validated.host,
                 sessionId = config.sessionId.trim(),
                 lastWebCommandReceipt = null,
                 statusNotice = if (config.webControlLockEnabled) {
-                    "Dikontrol via Web — Mode Inspeksi Aktif. Kontrol UI lokal dikunci."
+                    "Dikontrol via Web [${config.environment.badgeText}] — Mode Inspeksi Aktif. Kontrol UI lokal dikunci."
                 } else {
                     "Foreground Service kamera aktif. Membuka koneksi WSS..."
                 },
@@ -157,8 +164,7 @@ object RemoteStreamSessionBus {
 
     /**
      * Memvalidasi dan mengeksekusi perintah kontrol dari Dashboard Web (STOP, MUTE, UNMUTE, SWITCH_CAMERA).
-     * Perintah ditolak jika sesi tidak aktif, kunci kontrol web tidak aktif, atau sessionId tidak cocok.
-     * Setelah dieksekusi, ACK konfirmasi status langsung dikirim balik ke Dashboard Web dan UI HP.
+     * Perintah ditolak jika sesi tidak aktif, kunci kontrol web tidak aktif, lingkungan tidak cocok, atau sessionId salah.
      */
     fun handleAuthorizedWebCommand(command: IncomingWebControlCommand): WebCommandReceipt {
         val current = _snapshot.value
@@ -170,6 +176,28 @@ object RemoteStreamSessionBus {
                 action = command.action,
                 accepted = false,
                 detail = "Perintah ditolak: tidak ada sesi inspeksi berbasis web yang aktif.",
+            )
+            _snapshot.update { it.copy(lastWebCommandReceipt = rejected) }
+            return rejected
+        }
+
+        val cmdEnv = command.environment?.trim()?.lowercase()
+        if (!cmdEnv.isNullOrEmpty() && cmdEnv != current.environment.wireName) {
+            val rejected = WebCommandReceipt(
+                commandId = command.commandId,
+                action = command.action,
+                accepted = false,
+                detail = "Perintah ditolak: lingkungan web ('$cmdEnv') tidak cocok dengan aplikasi ('${current.environment.wireName}').",
+            )
+            streamClient.sendCommandAck(
+                commandId = command.commandId,
+                sessionId = activeSession,
+                action = command.action.wireName,
+                status = "rejected",
+                detail = rejected.detail,
+                isMuted = current.isMuted,
+                lensFacing = current.activeLensLabel,
+                localControlsLocked = current.webControlledLockActive,
             )
             _snapshot.update { it.copy(lastWebCommandReceipt = rejected) }
             return rejected
@@ -368,7 +396,6 @@ object RemoteStreamSessionBus {
         finalReceipt: WebCommandReceipt? = null,
     ) {
         pendingConfig.set(null)
-        streamClient.disconnect(reason)
         _snapshot.update {
             it.copy(
                 isServiceActive = false,
@@ -382,6 +409,7 @@ object RemoteStreamSessionBus {
                 lastWebCommandReceipt = finalReceipt,
             )
         }
+        streamClient.disconnect(reason)
     }
 
     fun reportPermissionRevoked(reason: String) {

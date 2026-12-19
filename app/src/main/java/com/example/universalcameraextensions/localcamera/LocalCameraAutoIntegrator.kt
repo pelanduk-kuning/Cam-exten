@@ -94,8 +94,7 @@ class LocalCameraAutoIntegrator(
         ) == PackageManager.PERMISSION_GRANTED
 
         val hasCameraFeature = try {
-            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ||
-                appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA)
+            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
         } catch (_: Throwable) {
             false
         }

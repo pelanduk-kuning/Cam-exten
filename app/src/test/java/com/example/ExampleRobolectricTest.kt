@@ -10,10 +10,14 @@ import android.os.Process
 import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import androidx.camera.core.CameraSelector
+import com.example.config.AppEnvironmentConfig
+import com.example.config.AppEnvironmentValidator
+import com.example.config.RuntimeEnvironment
 import com.example.maps.AuthenticatedBackendProxyClient
 import com.example.maps.GoogleMapsHelper
 import com.example.maps.LocationTracker
 import com.example.ui.CameraExtensionsViewModel
+import com.example.ui.RemoteSupportViewModel
 import com.example.universalcameraextensions.DecompileAuditCatalog
 import com.example.universalcameraextensions.ExtensionsService
 import com.example.universalcameraextensions.SafeVendorBridge
@@ -25,6 +29,7 @@ import com.example.universalcameraextensions.localcamera.LocalCameraEventType
 import com.example.universalcameraextensions.localcamera.LocalCameraIntegrationHub
 import com.example.universalcameraextensions.localcamera.LocalCameraIntentContract
 import com.example.universalcameraextensions.localcamera.LocalCameraInvocationEvent
+import com.example.universalcameraextensions.localcamera.LocalCameraSystemObserver
 import com.example.universalcameraextensions.localcamera.LocalCaptureSource
 import com.example.universalcameraextensions.localcamera.LocalIntegrationSyncStatus
 import com.example.universalcameraextensions.remote.CameraStreamForegroundService
@@ -526,5 +531,225 @@ class ExampleRobolectricTest {
         assertFalse("CameraExtensionsViewModel must auto-unlock when session stops", cameraVm.uiState.value.isWebInspectionLocked)
         cameraVm.selectExtensionMode(UniversalExtensionMode.NIGHT)
         assertEquals(UniversalExtensionMode.NIGHT, cameraVm.uiState.value.requestedMode)
+    }
+
+    @Test
+    fun `environment validator enforces tls and blocks staging or placeholder hosts in production`() {
+        assertEquals(RuntimeEnvironment.STAGING, AppEnvironmentConfig.currentBuildEnvironment)
+        assertEquals("staging", BuildConfig.APP_ENVIRONMENT)
+
+        // Staging allows staging subdomains over WSS/HTTPS
+        assertTrue(
+            AppEnvironmentValidator.validateWssEndpoint(
+                "wss://staging-relay.camext-ops.io/ws/camera",
+                RuntimeEnvironment.STAGING,
+            ).isSuccess,
+        )
+
+        // Production MUST strictly block staging/dev/sandbox/placeholder domains and cleartext
+        assertTrue(
+            "Production must reject staging WSS host",
+            AppEnvironmentValidator.validateWssEndpoint(
+                "wss://staging-relay.camext-ops.io/ws/camera",
+                RuntimeEnvironment.PRODUCTION,
+            ).isFailure,
+        )
+        assertTrue(
+            "Production must reject dev HTTPS backend host",
+            AppEnvironmentValidator.validateHttpsServiceUrl(
+                "https://dev.camext-ops.io",
+                "Backend Proxy",
+                RuntimeEnvironment.PRODUCTION,
+            ).isFailure,
+        )
+        assertTrue(
+            "Production must reject placeholder example.com domain",
+            AppEnvironmentValidator.validateWssEndpoint(
+                "wss://inspect.example.com/ws/camera",
+                RuntimeEnvironment.PRODUCTION,
+            ).isFailure,
+        )
+        assertTrue(
+            "Production must accept clean public TLS WSS host",
+            AppEnvironmentValidator.validateWssEndpoint(
+                "wss://relay.camext-ops.io/ws/camera",
+                RuntimeEnvironment.PRODUCTION,
+            ).isSuccess,
+        )
+        assertTrue(
+            "Production must accept clean public HTTPS backend host",
+            AppEnvironmentValidator.validateHttpsServiceUrl(
+                "https://api.camext-ops.io",
+                "Backend Proxy",
+                RuntimeEnvironment.PRODUCTION,
+            ).isSuccess,
+        )
+    }
+
+    @Test
+    fun `environment config isolates staging and production overrides and exports zero-secret web json`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AppEnvironmentConfig.resetToBuildDefaults(context, RuntimeEnvironment.STAGING)
+        AppEnvironmentConfig.resetToBuildDefaults(context, RuntimeEnvironment.PRODUCTION)
+
+        val saveStaging = AppEnvironmentConfig.saveWssEndpointOverride(
+            context = context,
+            rawWssUrl = "wss://staging-relay.camext-ops.io/ws/camera",
+            environment = RuntimeEnvironment.STAGING,
+        )
+        assertTrue(saveStaging.isSuccess)
+
+        val saveProd = AppEnvironmentConfig.saveWssEndpointOverride(
+            context = context,
+            rawWssUrl = "wss://relay.camext-ops.io/ws/camera",
+            environment = RuntimeEnvironment.PRODUCTION,
+        )
+        assertTrue(saveProd.isSuccess)
+
+        // Verify strict isolation between STAGING and PRODUCTION stored settings
+        val loadedStaging = AppEnvironmentConfig.load(context, RuntimeEnvironment.STAGING)
+        val loadedProd = AppEnvironmentConfig.load(context, RuntimeEnvironment.PRODUCTION)
+        assertEquals("wss://staging-relay.camext-ops.io/ws/camera", loadedStaging.wssEndpointUrl)
+        assertEquals("wss://relay.camext-ops.io/ws/camera", loadedProd.wssEndpointUrl)
+
+        val syncJson = AppEnvironmentConfig.exportWebDashboardSyncJson(loadedProd)
+        val parsedSync = org.json.JSONObject(syncJson)
+        assertEquals("production", parsedSync.getString("environment"))
+        assertEquals("wss://relay.camext-ops.io/ws/camera", parsedSync.getString("wssEndpoint"))
+        assertFalse("Sync JSON must never contain bearerToken or secret keys", syncJson.lowercase().contains("token"))
+        assertFalse("Sync JSON must never contain secret keys", syncJson.lowercase().contains("secret"))
+
+        // RemoteSupportViewModel must NOT hardcode example.com or INSPECT-001 by default
+        val remoteVm = RemoteSupportViewModel()
+        assertFalse(
+            "RemoteSupportViewModel must not hardcode example.com",
+            remoteVm.uiState.value.endpointUrl.contains("example.com"),
+        )
+        assertEquals("", remoteVm.uiState.value.sessionId)
+
+        AppEnvironmentConfig.resetToBuildDefaults(context, RuntimeEnvironment.STAGING)
+        AppEnvironmentConfig.resetToBuildDefaults(context, RuntimeEnvironment.PRODUCTION)
+    }
+
+    @Test
+    fun `cross environment web commands are rejected by parser and session bus`() {
+        // Parser rejects production command delivered to a staging session
+        val mismatchedParse = EncryptedWebSocketStreamClient.parseWebControlCommand(
+            rawJson = """{"type":"control_command","commandId":"cmd-env-1","sessionId":"INSPECT-ENV","environment":"production","action":"STOP"}""",
+            expectedSessionId = "INSPECT-ENV",
+            expectedEnvironment = RuntimeEnvironment.STAGING,
+        )
+        assertTrue("Cross-environment command must be rejected by parser", mismatchedParse.isFailure)
+
+        // Session bus rejects mismatched environment command
+        RemoteStreamSessionBus.reportPermissionRevoked("Reset for cross-env test")
+        val stagingConfig = StreamSessionConfig(
+            endpointUrl = "wss://staging-relay.camext-ops.io/ws/camera",
+            sessionId = "INSPECT-ENV",
+            bearerToken = "ephemeral-token-staging-99",
+            environment = RuntimeEnvironment.STAGING,
+            projectEnvId = "camext-staging",
+        )
+        assertTrue(RemoteStreamSessionBus.preparePendingSession(stagingConfig).isSuccess)
+        assertTrue(RemoteStreamSessionBus.onForegroundServiceStarted())
+
+        val rejectedReceipt = RemoteStreamSessionBus.handleAuthorizedWebCommand(
+            IncomingWebControlCommand(
+                commandId = "cmd-env-2",
+                sessionId = "INSPECT-ENV",
+                action = WebCommandAction.MUTE,
+                environment = "production",
+            ),
+        )
+        assertFalse("Session bus must reject command from different environment", rejectedReceipt.accepted)
+        assertFalse(RemoteStreamSessionBus.snapshot.value.isMuted)
+
+        val acceptedReceipt = RemoteStreamSessionBus.handleAuthorizedWebCommand(
+            IncomingWebControlCommand(
+                commandId = "cmd-env-3",
+                sessionId = "INSPECT-ENV",
+                action = WebCommandAction.STOP,
+                environment = "staging",
+            ),
+        )
+        assertTrue("Matching environment command must be accepted", acceptedReceipt.accepted)
+        assertFalse(RemoteStreamSessionBus.snapshot.value.isServiceActive)
+    }
+
+    @Test
+    fun `local camera system observer cleanly restarts after stop without dead scope failure`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val observer = LocalCameraSystemObserver(
+            context = context,
+            onAutoSyncLog = {},
+        )
+
+        observer.start()
+        assertTrue("Observer should mark monitoring active on first start", LocalCameraIntegrationHub.hardwareState.value.isMonitoring)
+
+        observer.stop()
+        assertFalse("Observer should mark monitoring inactive after stop", LocalCameraIntegrationHub.hardwareState.value.isMonitoring)
+
+        // Restarting must recreate coroutine scope cleanly without crashing
+        observer.start()
+        assertTrue("Observer should mark monitoring active on restart", LocalCameraIntegrationHub.hardwareState.value.isMonitoring)
+        observer.triggerImmediateScanIfPermitted()
+
+        observer.stop()
+        assertFalse("Observer should mark monitoring inactive after second stop", LocalCameraIntegrationHub.hardwareState.value.isMonitoring)
+    }
+
+    @Test
+    fun `foreground service stop resets active session safely and preserves exact stop reason`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val config = StreamSessionConfig(
+            endpointUrl = "wss://staging-relay.camext-ops.io/ws/camera",
+            sessionId = "INSPECT-STOP-TEST",
+            bearerToken = "ephemeral-stop-token-1234",
+            environment = RuntimeEnvironment.STAGING,
+            projectEnvId = "camext-staging",
+        )
+        assertTrue(RemoteStreamSessionBus.preparePendingSession(config).isSuccess)
+        assertTrue(RemoteStreamSessionBus.onForegroundServiceStarted())
+        assertTrue(RemoteStreamSessionBus.snapshot.value.isServiceActive)
+
+        val customReason = "Sesi dihentikan otomatis karena pengguna keluar akun."
+        CameraStreamForegroundService.stop(context, customReason)
+        // Allow Default dispatcher combine collector a brief tick if scheduled
+        Thread.sleep(50)
+
+        val afterStop = RemoteStreamSessionBus.snapshot.value
+        assertFalse("Service must be marked inactive after stop", afterStop.isServiceActive)
+        assertFalse("Web lock must be released after stop", afterStop.webControlledLockActive)
+        assertEquals(customReason, afterStop.statusNotice)
+
+        // Calling stop again while already idle must remain safe (idempotent, no exception)
+        CameraStreamForegroundService.stop(context, "Idle stop check")
+        assertFalse(RemoteStreamSessionBus.snapshot.value.isServiceActive)
+    }
+
+    @Test
+    fun `extensions service onBind succeeds safely on main thread and binder enforces authorization`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val service = Robolectric.buildService(ExtensionsService::class.java).create().get()
+        val binder = service.onBind(Intent(context, ExtensionsService::class.java))
+        assertNotNull("onBind should return a valid binder without main-thread Binder IPC calls", binder)
+        assertTrue(binder is ExtensionsService.ExtensionsBinder)
+        val report = (binder as ExtensionsService.ExtensionsBinder).verifyCaller()
+        assertTrue("Internal caller should be authorized via binder IPC method", report.isAuthorized)
+    }
+
+    @Test
+    fun `manifest declares Android 14 selected photo access permission`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pkgInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_PERMISSIONS,
+        )
+        val perms = pkgInfo.requestedPermissions?.toSet().orEmpty()
+        assertTrue(
+            "Manifest must declare READ_MEDIA_VISUAL_USER_SELECTED for Android 14+ partial photo access",
+            perms.contains("android.permission.READ_MEDIA_VISUAL_USER_SELECTED"),
+        )
     }
 }

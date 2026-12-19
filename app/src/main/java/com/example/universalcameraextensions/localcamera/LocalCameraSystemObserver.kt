@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,13 +34,14 @@ class LocalCameraSystemObserver(
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val observerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var observerScope: CoroutineScope? = null
 
     private var cameraManager: CameraManager? = null
+    @Volatile
     private var isStarted = false
     private var scanJob: Job? = null
     private val sessionStartEpochSeconds: Long = System.currentTimeMillis() / 1000L
-    private val knownMediaIds = LinkedHashSet<Long>()
+    private val knownMediaIds = Collections.synchronizedSet(LinkedHashSet<Long>())
 
     private val availabilityCallback = object : CameraManager.AvailabilityCallback() {
         override fun onCameraUnavailable(cameraId: String) {
@@ -83,6 +85,7 @@ class LocalCameraSystemObserver(
     fun start() {
         if (isStarted) return
         isStarted = true
+        observerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         val isRegistered = LocalCameraIntentContract.isRegisteredAsSystemCameraHandler(appContext)
         var detectedCount = 0
@@ -137,7 +140,8 @@ class LocalCameraSystemObserver(
         LocalCameraIntegrationHub.updateHardwareState { state ->
             state.copy(isMonitoring = false)
         }
-        observerScope.cancel()
+        observerScope?.cancel()
+        observerScope = null
     }
 
     fun triggerImmediateScanIfPermitted() {
@@ -146,8 +150,9 @@ class LocalCameraSystemObserver(
     }
 
     private fun scheduleMediaStoreScan(delayMs: Long) {
+        val activeScope = observerScope ?: return
         scanJob?.cancel()
-        scanJob = observerScope.launch {
+        scanJob = activeScope.launch {
             delay(delayMs)
             scanLatestLocalCameraMedia()
         }
@@ -159,7 +164,16 @@ class LocalCameraSystemObserver(
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        return ContextCompat.checkSelfPermission(appContext, perm) == PackageManager.PERMISSION_GRANTED
+        if (ContextCompat.checkSelfPermission(appContext, perm) == PackageManager.PERMISSION_GRANTED) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return false
     }
 
     private fun scanLatestLocalCameraMedia() {

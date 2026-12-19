@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.auth.mapFriendlyFirestoreError
+import com.example.config.AppEnvironmentConfig
+import com.example.config.RuntimeEnvironment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +18,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class MapScreenUiState(
+    val environment: RuntimeEnvironment = AppEnvironmentConfig.currentBuildEnvironment,
+    val projectEnvId: String = AppEnvironmentConfig.currentBuildProjectEnvId,
     val locationPermissionGranted: Boolean = false,
     val isLocating: Boolean = false,
     val isSavingPin: Boolean = false,
@@ -25,7 +29,7 @@ data class MapScreenUiState(
     val selectedPin: MapInspectionPin? = null,
     val radarStyle: RadarOverlayStyle = RadarOverlayStyle.TACTICAL,
     val autoGeotagCameraEnabled: Boolean = true,
-    val proxyBaseUrl: String = "",
+    val proxyBaseUrl: String = AppEnvironmentConfig.currentBuildDefaultBackendUrl,
     val resolvedProxyAddress: String? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
@@ -116,8 +120,42 @@ class MapPinsViewModel(
         _uiState.update { it.copy(radarStyle = style) }
     }
 
+    fun loadEnvironmentConfig(context: Context) {
+        val resolved = AppEnvironmentConfig.load(context)
+        _uiState.update {
+            it.copy(
+                environment = resolved.environment,
+                projectEnvId = resolved.projectEnvId,
+                proxyBaseUrl = resolved.backendProxyUrl,
+            )
+        }
+    }
+
     fun updateProxyBaseUrl(url: String) {
-        _uiState.update { it.copy(proxyBaseUrl = url.take(240)) }
+        _uiState.update { it.copy(proxyBaseUrl = url.take(240), errorMessage = null) }
+    }
+
+    fun saveProxyBaseUrlSetting(context: Context) {
+        val currentUrl = _uiState.value.proxyBaseUrl
+        AppEnvironmentConfig.saveBackendProxyOverride(context, currentUrl)
+            .onSuccess { updated ->
+                _uiState.update {
+                    it.copy(
+                        proxyBaseUrl = updated.backendProxyUrl,
+                        errorMessage = null,
+                        statusMessage = if (updated.backendProxyUrl.isBlank()) {
+                            "Pengaturan Backend Proxy dikembalikan ke default lingkungan ${updated.environment.badgeText}."
+                        } else {
+                            "URL Backend Proxy tersimpan untuk lingkungan ${updated.environment.badgeText}."
+                        },
+                    )
+                }
+            }
+            .onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.message ?: "URL Backend Proxy tidak valid.")
+                }
+            }
     }
 
     fun resolveAddressViaBackendProxy(latitude: Double, longitude: Double) {

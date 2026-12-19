@@ -103,11 +103,13 @@ import com.example.universalcameraextensions.localcamera.IntegratedCaptureItem
 import com.example.universalcameraextensions.localcamera.LocalCameraHardwareState
 import com.example.universalcameraextensions.localcamera.LocalCameraIntegrationHub
 import com.example.universalcameraextensions.localcamera.LocalCaptureSource
+import com.example.universalcameraextensions.remote.RemoteStreamSessionBus
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.isActive
 
 @Composable
 fun CameraWorkspaceScreen(
@@ -516,6 +518,9 @@ private fun CameraPreviewCard(
 
         providerFuture.addListener(
             {
+                if (!isActive || uiState.isLocalCameraPaused || uiState.isWebInspectionLocked) {
+                    return@addListener
+                }
                 try {
                     val cameraProvider = providerFuture.get()
                     val preferredSelector = CameraSelector.Builder()
@@ -542,6 +547,9 @@ private fun CameraPreviewCard(
                     }
 
                     controller.getExtensionsManagerSafely(context, cameraProvider) { extManager ->
+                        if (!isActive || uiState.isLocalCameraPaused || uiState.isWebInspectionLocked) {
+                            return@getExtensionsManagerSafely
+                        }
                         try {
                             val statuses = controller.probeSupportedModes(extManager, baseSelector)
                             val resolved = controller.resolveCameraSelectorSafely(
@@ -587,9 +595,15 @@ private fun CameraPreviewCard(
 
     DisposableEffect(Unit) {
         onDispose {
-            try {
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
-            } catch (_: Throwable) {
+            // Jangan melepas binding kamera bila sesi Remote Inspection sedang berjalan di tab Remote
+            if (!RemoteStreamSessionBus.snapshot.value.isServiceActive) {
+                try {
+                    val future = ProcessCameraProvider.getInstance(context)
+                    if (future.isDone) {
+                        future.get().unbindAll()
+                    }
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -1133,7 +1147,9 @@ private fun capturePhotoSafely(
             contentValues,
         ).build()
     } else {
-        val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir
+        val dir = (context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir).apply {
+            if (!exists()) mkdirs()
+        }
         val file = File(dir, fileName)
         ImageCapture.OutputFileOptions.Builder(file).build()
     }

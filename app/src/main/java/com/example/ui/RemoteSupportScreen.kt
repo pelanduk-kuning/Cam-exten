@@ -40,6 +40,9 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
@@ -86,6 +89,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.config.RuntimeEnvironment
 import com.example.ui.theme.FallbackAmber
 import com.example.ui.theme.FallbackAmberContainer
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -103,6 +107,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private const val EMERGENCY_HOLD_DURATION_MS = 3000L
@@ -115,6 +120,10 @@ fun RemoteSupportScreen(
     onConfirmPermissionRequest: () -> Unit,
     onOpenSettings: () -> Unit,
     onEndpointChange: (String) -> Unit,
+    onWebDashboardUrlChange: (String) -> Unit,
+    onSaveEndpointSettings: () -> Unit,
+    onResetEndpointSettings: () -> Unit,
+    onCopyWebSyncJson: () -> Unit,
     onSessionIdChange: (String) -> Unit,
     onBearerTokenChange: (String) -> Unit,
     onConsentChange: (Boolean) -> Unit,
@@ -193,6 +202,12 @@ fun RemoteSupportScreen(
                 )
             }
 
+            // 0. Identitas Lingkungan Aktif (Debug/Staging vs Release/Prod) & Sinkronisasi Dashboard Web
+            EnvironmentAndSyncCard(
+                uiState = uiState,
+                onCopyWebSyncJson = onCopyWebSyncJson,
+            )
+
             // Banner Mode Inspeksi Terkunci Berbasis Web saat sesi aktif
             if (uiState.isLocalControlsLocked) {
                 WebControlledLockBannerCard(
@@ -226,16 +241,99 @@ fun RemoteSupportScreen(
                 onEmergencyHoldStop = onEmergencyHoldStop,
             )
 
-            // 4. Konfigurasi Endpoint WSS & Token Ephemeral (tidak pernah hardcoded)
+            // 4. Konfigurasi Endpoint WSS & Token Ephemeral (terpisah per lingkungan, tidak pernah hardcoded)
             EncryptedSessionConfigCard(
                 uiState = uiState,
                 onEndpointChange = onEndpointChange,
+                onWebDashboardUrlChange = onWebDashboardUrlChange,
+                onSaveEndpointSettings = onSaveEndpointSettings,
+                onResetEndpointSettings = onResetEndpointSettings,
                 onSessionIdChange = onSessionIdChange,
                 onBearerTokenChange = onBearerTokenChange,
                 onConsentChange = onConsentChange,
             )
 
             Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun EnvironmentAndSyncCard(
+    uiState: RemoteSupportUiState,
+    onCopyWebSyncJson: () -> Unit,
+) {
+    val isProd = uiState.environment == RuntimeEnvironment.PRODUCTION
+    val envAccent = if (isProd) VerifiedEmerald else FallbackAmber
+    val envBg = if (isProd) VerifiedEmeraldContainer.copy(alpha = 0.45f) else FallbackAmberContainer.copy(alpha = 0.35f)
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, envAccent.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("remote_environment_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = envBg,
+                    border = BorderStroke(1.dp, envAccent.copy(alpha = 0.7f)),
+                ) {
+                    Text(
+                        text = uiState.environment.badgeText,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = envAccent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+
+                Text(
+                    text = "ID: ${uiState.projectEnvId}",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpticalCyan,
+                )
+            }
+
+            Text(
+                text = if (uiState.isEndpointEncrypted) {
+                    "Endpoint WSS tervalidasi untuk ${uiState.environment.displayLabel}" +
+                        if (uiState.isEndpointOverriddenLocally) " (pengaturan aplikasi lokal)." else " (dari variabel build)."
+                } else {
+                    "Endpoint WSS belum dikonfigurasi untuk ${uiState.environment.displayLabel}. Atur di kartu Konfigurasi di bawah atau melalui variabel build CI."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (uiState.isEndpointEncrypted) MaterialTheme.colorScheme.onSurfaceVariant else FallbackAmber,
+            )
+
+            OutlinedButton(
+                onClick = onCopyWebSyncJson,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("copy_web_sync_json_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Salin JSON Sinkronisasi Dashboard Web (Zero-Secret)")
+            }
         }
     }
 }
@@ -468,11 +566,12 @@ private fun RemoteCameraMonitorCard(
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener(
             {
+                if (!isActive) return@addListener
                 try {
                     val provider = providerFuture.get()
                     provider.unbindAll()
 
-                    if (!shouldBindCamera) {
+                    if (!shouldBindCamera || analysisExecutor.isShutdown) {
                         return@addListener
                     }
 
@@ -536,7 +635,10 @@ private fun RemoteCameraMonitorCard(
     DisposableEffect(Unit) {
         onDispose {
             try {
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
+                val future = ProcessCameraProvider.getInstance(context)
+                if (future.isDone) {
+                    future.get().unbindAll()
+                }
             } catch (_: Throwable) {
             }
             analysisExecutor.shutdown()
@@ -960,6 +1062,9 @@ private fun HoldToEmergencyStopButton(
 private fun EncryptedSessionConfigCard(
     uiState: RemoteSupportUiState,
     onEndpointChange: (String) -> Unit,
+    onWebDashboardUrlChange: (String) -> Unit,
+    onSaveEndpointSettings: () -> Unit,
+    onResetEndpointSettings: () -> Unit,
     onSessionIdChange: (String) -> Unit,
     onBearerTokenChange: (String) -> Unit,
     onConsentChange: (Boolean) -> Unit,
@@ -992,7 +1097,7 @@ private fun EncryptedSessionConfigCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Konfigurasi Streaming Terenkripsi",
+                        text = "Konfigurasi Endpoint & Sesi (${uiState.environment.wireName.uppercase()})",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -1003,7 +1108,7 @@ private fun EncryptedSessionConfigCard(
                     color = if (uiState.isEndpointEncrypted) VerifiedEmeraldContainer else StrippedCoralContainer,
                 ) {
                     Text(
-                        text = if (uiState.isEndpointEncrypted) "TLS WSS" else "WAJIB WSS://",
+                        text = if (uiState.isEndpointEncrypted) "TLS WSS" else "BELUM VALID",
                         fontFamily = JetBrainsMonoFontFamily,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (uiState.isEndpointEncrypted) VerifiedEmerald else StrippedCoral,
@@ -1019,10 +1124,81 @@ private fun EncryptedSessionConfigCard(
                 enabled = !locked,
                 singleLine = true,
                 label = { Text("Endpoint WebSocket Terenkripsi (wss://)") },
+                placeholder = { Text("wss://relay-anda.domain.com/ws/camera") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("remote_endpoint_input"),
             )
+
+            OutlinedTextField(
+                value = uiState.webDashboardUrl,
+                onValueChange = onWebDashboardUrlChange,
+                enabled = !locked,
+                singleLine = true,
+                label = { Text("URL Dashboard Web (https://, Opsional)") },
+                placeholder = { Text("https://dashboard.domain.com") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("remote_web_dashboard_input"),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onSaveEndpointSettings,
+                    enabled = !locked,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("save_endpoint_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Save,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Simpan Endpoint")
+                }
+
+                OutlinedButton(
+                    onClick = onResetEndpointSettings,
+                    enabled = !locked,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("reset_endpoint_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Reset ke konfigurasi default build",
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Reset")
+                }
+            }
+
+            uiState.configFeedback?.let { feedback ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = VerifiedEmeraldContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, VerifiedEmerald.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("remote_config_feedback"),
+                ) {
+                    Text(
+                        text = feedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
 
             OutlinedTextField(
                 value = uiState.sessionId,
@@ -1030,6 +1206,7 @@ private fun EncryptedSessionConfigCard(
                 enabled = !locked,
                 singleLine = true,
                 label = { Text("ID Sesi Inspeksi / Tiket Support") },
+                placeholder = { Text("Contoh: TICKET-2026-001") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("remote_session_id_input"),
@@ -1043,7 +1220,7 @@ private fun EncryptedSessionConfigCard(
                 visualTransformation = PasswordVisualTransformation(),
                 label = { Text("Token Sesi Sementara (Bearer, min. 8 karakter)") },
                 supportingText = {
-                    Text("Token tidak ditanam di kode sumber dan hanya disimpan di RAM selama sesi aktif.")
+                    Text("Token tidak pernah disimpan ke SharedPreferences/BuildConfig dan hanya berada di RAM saat sesi aktif.")
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1105,7 +1282,7 @@ private fun EncryptedSessionConfigCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = "Catatan Keamanan: Gunakan token JWT/OAuth berumur pendek dari backend autentikasi Anda. Koneksi non-TLS (ws:// / http://) ditolak oleh klien maupun AndroidManifest (usesCleartextTraffic=false).",
+                        text = "Catatan Keamanan: Konfigurasi Debug/Staging dan Release/Production dipisahkan otomatis via BuildConfig & penyimpanan lokal terisolasi. Build Production menolak endpoint staging/dev/localhost dan koneksi non-TLS.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

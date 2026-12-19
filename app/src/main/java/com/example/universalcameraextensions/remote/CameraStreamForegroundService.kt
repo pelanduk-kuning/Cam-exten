@@ -359,17 +359,29 @@ class CameraStreamForegroundService : Service() {
         private const val REQ_STOP = 102
 
         fun start(context: Context) {
-            val intent = Intent(context, CameraStreamForegroundService::class.java).apply {
-                action = ACTION_START
+            try {
+                val intent = Intent(context, CameraStreamForegroundService::class.java).apply {
+                    action = ACTION_START
+                }
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Gagal memulai CameraStreamForegroundService: ${e.message}")
+                RemoteStreamSessionBus.onSessionStopped(
+                    "Sistem menolak memulai Foreground Service kamera (${e.javaClass.simpleName}). Pastikan aplikasi berada di layar depan.",
+                )
             }
-            ContextCompat.startForegroundService(context, intent)
         }
 
         fun togglePause(context: Context) {
-            val intent = Intent(context, CameraStreamForegroundService::class.java).apply {
-                action = ACTION_TOGGLE_PAUSE
+            if (!RemoteStreamSessionBus.snapshot.value.isServiceActive) return
+            try {
+                val intent = Intent(context, CameraStreamForegroundService::class.java).apply {
+                    action = ACTION_TOGGLE_PAUSE
+                }
+                context.startService(intent)
+            } catch (e: Throwable) {
+                Log.w(TAG, "Gagal mengirim ACTION_TOGGLE_PAUSE ke service: ${e.javaClass.simpleName}")
             }
-            context.startService(intent)
         }
 
         fun syncLocalCameraStatusIfActive(context: Context, statusSummary: String) {
@@ -386,13 +398,20 @@ class CameraStreamForegroundService : Service() {
         }
 
         fun stop(context: Context, reason: String? = null) {
-            val intent = Intent(context, CameraStreamForegroundService::class.java).apply {
-                action = ACTION_STOP
-                if (!reason.isNullOrBlank()) {
-                    putExtra(EXTRA_STOP_REASON, reason)
-                }
+            val finalReason = reason?.takeIf { it.isNotBlank() }
+                ?: "Sesi dihentikan oleh pengguna. Kontrol lokal dibuka kembali."
+            val wasActive = RemoteStreamSessionBus.snapshot.value.isServiceActive
+            // Pastikan state bus & koneksi WSS langsung dihentikan secara deterministik meski app di background
+            if (wasActive) {
+                RemoteStreamSessionBus.onSessionStopped(finalReason)
             }
-            context.startService(intent)
+            val serviceIntent = Intent(context, CameraStreamForegroundService::class.java)
+            try {
+                // stopService() selalu aman di Android 8–15+ (tidak pernah melempar IllegalStateException saat background)
+                context.stopService(serviceIntent)
+            } catch (e: Throwable) {
+                Log.w(TAG, "stopService fallback aman: ${e.javaClass.simpleName}")
+            }
         }
     }
 }
