@@ -40,9 +40,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
@@ -95,18 +99,34 @@ import com.example.universalcameraextensions.UniversalExtensionController
 import com.example.universalcameraextensions.UniversalExtensionMode
 import com.example.universalcameraextensions.UniversalImageCaptureAdapter
 import com.example.universalcameraextensions.UniversalPreviewAdapter
+import com.example.universalcameraextensions.localcamera.IntegratedCaptureItem
+import com.example.universalcameraextensions.localcamera.LocalCameraHardwareState
+import com.example.universalcameraextensions.localcamera.LocalCameraIntegrationHub
+import com.example.universalcameraextensions.localcamera.LocalCaptureSource
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 @Composable
 fun CameraWorkspaceScreen(
     uiState: CamExtUiState,
+    autoSyncEnabled: Boolean,
+    hardwareState: LocalCameraHardwareState,
+    integratedCaptures: List<IntegratedCaptureItem>,
+    lastIntegrationEvent: String?,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onLaunchNativeCamera: () -> Unit,
+    onTestCameraBridge: () -> Unit,
+    onRemoveIntegratedCapture: (String) -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onSelectExtensionMode: (UniversalExtensionMode) -> Unit,
     onToggleLens: () -> Unit,
+    onToggleLocalCameraPaused: () -> Unit,
+    onLocalCameraInvoked: (String) -> Boolean,
+    onLocalCameraUnavailable: (String) -> Unit,
     onOpenGalleryPicker: () -> Unit,
     onCameraBound: (UniversalExtensionMode, Boolean, String, List<ExtensionModeStatus>) -> Unit,
     onStartCapture: () -> Unit,
@@ -128,6 +148,15 @@ fun CameraWorkspaceScreen(
                 .widthIn(max = 640.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (uiState.isWebInspectionLocked) {
+                WebInspectionCameraLockBanner(
+                    sessionId = uiState.webInspectionSessionId,
+                    isMuted = uiState.webInspectionMuted,
+                    lensFacing = uiState.lensFacing,
+                    notice = uiState.webInspectionNotice,
+                )
+            }
+
             PermissionStatusStrip(
                 permissions = uiState.permissions,
                 onRequestPermissions = onRequestPermissions,
@@ -143,6 +172,9 @@ fun CameraWorkspaceScreen(
                 CameraPreviewCard(
                     uiState = uiState,
                     onToggleLens = onToggleLens,
+                    onToggleLocalCameraPaused = onToggleLocalCameraPaused,
+                    onLocalCameraInvoked = onLocalCameraInvoked,
+                    onLocalCameraUnavailable = onLocalCameraUnavailable,
                     onOpenGalleryPicker = onOpenGalleryPicker,
                     onCameraBound = onCameraBound,
                     onStartCapture = onStartCapture,
@@ -154,7 +186,21 @@ fun CameraWorkspaceScreen(
                 requestedMode = uiState.requestedMode,
                 activeMode = uiState.activeMode,
                 modeStatuses = uiState.modeStatuses,
+                locked = uiState.isWebInspectionLocked,
                 onSelectMode = onSelectExtensionMode,
+            )
+
+            LocalCameraIntegrationSection(
+                autoSyncEnabled = autoSyncEnabled,
+                hardwareState = hardwareState,
+                autoIntegrationStatus = uiState.autoIntegrationStatus,
+                integratedCaptures = integratedCaptures,
+                lastIntegrationEvent = lastIntegrationEvent,
+                onToggleAutoSync = onToggleAutoSync,
+                onLaunchNativeCamera = onLaunchNativeCamera,
+                onTestCameraBridge = onTestCameraBridge,
+                onRemoveCapture = onRemoveIntegratedCapture,
+                locked = uiState.isWebInspectionLocked,
             )
 
             uiState.lastCapturedInfo?.let { capturedMsg ->
@@ -415,6 +461,9 @@ private fun PermissionGateCard(
 private fun CameraPreviewCard(
     uiState: CamExtUiState,
     onToggleLens: () -> Unit,
+    onToggleLocalCameraPaused: () -> Unit,
+    onLocalCameraInvoked: (String) -> Boolean,
+    onLocalCameraUnavailable: (String) -> Unit,
     onOpenGalleryPicker: () -> Unit,
     onCameraBound: (UniversalExtensionMode, Boolean, String, List<ExtensionModeStatus>) -> Unit,
     onStartCapture: () -> Unit,
@@ -432,16 +481,65 @@ private fun CameraPreviewCard(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var bindError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(uiState.lensFacing, uiState.requestedMode) {
+    LaunchedEffect(
+        uiState.lensFacing,
+        uiState.requestedMode,
+        uiState.isLocalCameraPaused,
+        uiState.isWebInspectionLocked,
+    ) {
         bindError = null
         val providerFuture = ProcessCameraProvider.getInstance(context)
+
+        // Jika Mode Inspeksi Web aktif atau kamera dijeda, lepas preview tab Kamera agar
+        // tidak berebut sensor dengan sesi inspeksi jarak jauh dan cegah sentuhan lokal
+        if (uiState.isLocalCameraPaused || uiState.isWebInspectionLocked) {
+            imageCapture = null
+            providerFuture.addListener(
+                {
+                    try {
+                        if (!uiState.isWebInspectionLocked) {
+                            providerFuture.get().unbindAll()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                },
+                ContextCompat.getMainExecutor(context),
+            )
+            return@LaunchedEffect
+        }
+
+        // Hook otomatis sebelum pemanggilan kamera: validasi izin CAMERA & ketersediaan hardware
+        if (!onLocalCameraInvoked("CameraX.Preview")) {
+            bindError = "Kamera tidak diaktifkan: izin CAMERA belum tersedia atau perangkat tanpa kamera."
+            return@LaunchedEffect
+        }
+
         providerFuture.addListener(
             {
                 try {
                     val cameraProvider = providerFuture.get()
-                    val baseSelector = CameraSelector.Builder()
+                    val preferredSelector = CameraSelector.Builder()
                         .requireLensFacing(uiState.lensFacing)
                         .build()
+                    val alternateSelector = if (uiState.lensFacing == CameraSelector.LENS_FACING_BACK) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    }
+
+                    // Pemeriksaan ketersediaan lensa standar CameraX lintas merek (hasCamera)
+                    val baseSelector = when {
+                        cameraProvider.hasCamera(preferredSelector) -> preferredSelector
+                        cameraProvider.hasCamera(alternateSelector) -> alternateSelector
+                        else -> {
+                            val msg = "Tidak ada sensor kamera lokal yang tersedia pada perangkat ini."
+                            bindError = msg
+                            imageCapture = null
+                            cameraProvider.unbindAll()
+                            onLocalCameraUnavailable(msg)
+                            return@addListener
+                        }
+                    }
 
                     controller.getExtensionsManagerSafely(context, cameraProvider) { extManager ->
                         try {
@@ -472,17 +570,15 @@ private fun CameraPreviewCard(
                                 statuses,
                             )
                         } catch (e: Throwable) {
-                            bindError = "Kamera tidak dapat diikat pada lensa ini: ${e.localizedMessage ?: e.javaClass.simpleName}"
-                            onCameraBound(
-                                UniversalExtensionMode.STANDARD,
-                                true,
-                                bindError ?: "Fallback kamera aktif",
-                                uiState.modeStatuses,
-                            )
+                            val errMsg = "Kamera tidak dapat diikat pada lensa ini: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                            bindError = errMsg
+                            onLocalCameraUnavailable(errMsg)
                         }
                     }
                 } catch (e: Throwable) {
-                    bindError = "ProcessCameraProvider gagal dimulai: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                    val errMsg = "ProcessCameraProvider gagal dimulai: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                    bindError = errMsg
+                    onLocalCameraUnavailable(errMsg)
                 }
             },
             ContextCompat.getMainExecutor(context),
@@ -511,31 +607,125 @@ private fun CameraPreviewCard(
                     .aspectRatio(3f / 4f)
                     .background(Color(0xFF06080D)),
             ) {
-                if (bindError == null) {
-                    AndroidView(
-                        factory = { previewView },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ErrorOutline,
-                            contentDescription = null,
-                            tint = FallbackAmber,
-                            modifier = Modifier.size(40.dp),
+                when {
+                    uiState.isWebInspectionLocked -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(CircleShape)
+                                    .background(FallbackAmberContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = FallbackAmber,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.web_lock_banner_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Kontrol kamera lokal dinonaktifkan sementara untuk mencegah salah pencet. Beralih ke tab Remote untuk memantau sesi ${uiState.webInspectionSessionId}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF94A3B8),
+                            )
+                        }
+                    }
+
+                    uiState.isLocalCameraPaused -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VideocamOff,
+                                    contentDescription = null,
+                                    tint = FallbackAmber,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Kamera Lokal Dijeda — Sensor Dilepas",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "ProcessCameraProvider.unbindAll() sudah dijalankan. Kamera tidak aktif di latar belakang.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF94A3B8),
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Button(
+                                onClick = onToggleLocalCameraPaused,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("resume_local_camera_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Aktifkan Kamera")
+                            }
+                        }
+                    }
+
+                    bindError == null -> {
+                        AndroidView(
+                            factory = { previewView },
+                            modifier = Modifier.fillMaxSize(),
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = bindError ?: "",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White,
-                        )
+                    }
+
+                    else -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = FallbackAmber,
+                                modifier = Modifier.size(40.dp),
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = bindError ?: "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
+                            )
+                        }
                     }
                 }
 
@@ -631,17 +821,19 @@ private fun CameraPreviewCard(
                 }
             }
 
-            // Shutter control bar
+            val localLocked = uiState.isWebInspectionLocked
+            // Shutter & Pause/Release control bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 FilledTonalIconButton(
                     onClick = onOpenGalleryPicker,
+                    enabled = !localLocked,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     ),
@@ -654,11 +846,35 @@ private fun CameraPreviewCard(
                     )
                 }
 
+                FilledTonalIconButton(
+                    onClick = onToggleLocalCameraPaused,
+                    enabled = !localLocked,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (uiState.isLocalCameraPaused) {
+                            VerifiedEmeraldContainer
+                        } else {
+                            FallbackAmberContainer
+                        },
+                    ),
+                    modifier = Modifier.testTag("pause_local_camera_button"),
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isLocalCameraPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                        contentDescription = if (uiState.isLocalCameraPaused) {
+                            "Aktifkan kembali kamera lokal"
+                        } else {
+                            "Jeda dan lepas sensor kamera lokal"
+                        },
+                        tint = if (uiState.isLocalCameraPaused) VerifiedEmerald else FallbackAmber,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
                 Button(
                     onClick = {
                         val captureUseCase = imageCapture
-                        if (captureUseCase == null) {
-                            onCaptureFinished("Kamera belum siap untuk mengambil foto.", true)
+                        if (localLocked || uiState.isLocalCameraPaused || captureUseCase == null) {
+                            onCaptureFinished("Kamera sedang dikunci/dijeda atau belum siap untuk mengambil foto.", true)
                             return@Button
                         }
                         onStartCapture()
@@ -669,7 +885,7 @@ private fun CameraPreviewCard(
                             onError = { err -> onCaptureFinished(err, true) },
                         )
                     },
-                    enabled = !uiState.isCapturing,
+                    enabled = !localLocked && !uiState.isCapturing && !uiState.isLocalCameraPaused,
                     shape = CircleShape,
                     contentPadding = PaddingValues(0.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -689,7 +905,7 @@ private fun CameraPreviewCard(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Filled.CameraAlt,
+                            imageVector = if (localLocked) Icons.Filled.Lock else Icons.Filled.CameraAlt,
                             contentDescription = stringResource(R.string.camera_capture_cd),
                             modifier = Modifier.size(26.dp),
                         )
@@ -698,6 +914,7 @@ private fun CameraPreviewCard(
 
                 FilledTonalIconButton(
                     onClick = onToggleLens,
+                    enabled = !localLocked && !uiState.isLocalCameraPaused,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     ),
@@ -715,28 +932,97 @@ private fun CameraPreviewCard(
 }
 
 @Composable
+private fun WebInspectionCameraLockBanner(
+    sessionId: String,
+    isMuted: Boolean,
+    lensFacing: Int,
+    notice: String?,
+) {
+    val lensLabel = if (lensFacing == CameraSelector.LENS_FACING_BACK) "REAR" else "FRONT"
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = FallbackAmberContainer.copy(alpha = 0.35f)),
+        border = BorderStroke(1.5.dp, FallbackAmber),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("camera_web_lock_banner"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = FallbackAmber,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.web_lock_banner_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Text(
+                text = "Sesi $sessionId · Lensa $lensLabel · ${if (isMuted) "DIJEDA (MUTE)" else "LIVE"} — tombol kamera lokal dikunci (read-only).",
+                fontFamily = JetBrainsMonoFontFamily,
+                style = MaterialTheme.typography.labelSmall,
+                color = FallbackAmber,
+            )
+            if (!notice.isNullOrBlank()) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExtensionModeSelectorSection(
     requestedMode: UniversalExtensionMode,
     activeMode: UniversalExtensionMode,
     modeStatuses: List<ExtensionModeStatus>,
+    locked: Boolean,
     onSelectMode: (UniversalExtensionMode) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.AutoAwesome,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = stringResource(R.string.camera_mode_section),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.camera_mode_section),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            if (locked) {
+                Text(
+                    text = "TERKUNCI (MODE WEB)",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = FallbackAmber,
+                )
+            }
         }
 
         LazyRow(
@@ -756,12 +1042,12 @@ private fun ExtensionModeSelectorSection(
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = containerColor,
+                    color = if (locked) containerColor.copy(alpha = 0.55f) else containerColor,
                     border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { onSelectMode(status.mode) }
+                        .clickable(enabled = !locked) { onSelectMode(status.mode) }
                         .testTag("extension_mode_${status.mode.name.lowercase()}"),
                 ) {
                     Column(
@@ -857,7 +1143,20 @@ private fun capturePhotoSafely(
         ContextCompat.getMainExecutor(context),
         object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                val uriText = outputFileResults.savedUri?.toString() ?: fileName
+                val savedUri = outputFileResults.savedUri
+                val uriText = savedUri?.toString() ?: fileName
+                if (savedUri != null) {
+                    LocalCameraIntegrationHub.recordCapture(
+                        IntegratedCaptureItem(
+                            id = "camerax_${UUID.randomUUID()}",
+                            uriString = savedUri.toString(),
+                            displayName = fileName,
+                            source = LocalCaptureSource.IN_APP_CAMERAX,
+                            timestampMs = System.currentTimeMillis(),
+                            relativePath = "${Environment.DIRECTORY_PICTURES}/CamExtLab",
+                        ),
+                    )
+                }
                 onSuccess("Foto tersimpan aman: $uriText")
             }
 

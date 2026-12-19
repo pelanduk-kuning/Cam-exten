@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 
 data class RemoteSupportUiState(
     val cameraPermissionGranted: Boolean = false,
+    val hasHardwareCamera: Boolean = true,
     val notificationPermissionGranted: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU,
     val permissionDeniedOnce: Boolean = false,
     val showRationaleDialog: Boolean = false,
@@ -33,8 +34,12 @@ data class RemoteSupportUiState(
     val isEndpointEncrypted: Boolean
         get() = endpointUrl.trim().lowercase().startsWith("wss://")
 
+    val isLocalControlsLocked: Boolean
+        get() = session.isServiceActive && session.webControlledLockActive
+
     val canStartSession: Boolean
         get() = cameraPermissionGranted &&
+            hasHardwareCamera &&
             userConsentChecked &&
             !session.isServiceActive &&
             isEndpointEncrypted &&
@@ -76,6 +81,13 @@ class RemoteSupportViewModel : ViewModel() {
             true
         }
 
+        val hasCameraFeature = try {
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ||
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA)
+        } catch (_: Throwable) {
+            false
+        }
+
         // Jika izin CAMERA dicabut pengguna di Pengaturan saat sesi sedang berjalan, hentikan segera!
         if (!camGranted && _uiState.value.session.isServiceActive) {
             CameraStreamForegroundService.stop(context)
@@ -87,6 +99,7 @@ class RemoteSupportViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 cameraPermissionGranted = camGranted,
+                hasHardwareCamera = hasCameraFeature,
                 notificationPermissionGranted = notifGranted,
             )
         }
@@ -140,6 +153,12 @@ class RemoteSupportViewModel : ViewModel() {
 
     fun startRemoteSession(context: Context) {
         val state = _uiState.value
+        if (!state.hasHardwareCamera) {
+            _uiState.update {
+                it.copy(validationError = "Perangkat ini tidak memiliki modul kamera hardware yang tersedia.")
+            }
+            return
+        }
         if (!state.cameraPermissionGranted) {
             _uiState.update {
                 it.copy(
@@ -160,6 +179,7 @@ class RemoteSupportViewModel : ViewModel() {
             endpointUrl = state.endpointUrl,
             sessionId = state.sessionId,
             bearerToken = state.bearerToken,
+            webControlLockEnabled = true,
         )
 
         val validation = RemoteStreamSessionBus.preparePendingSession(config)
@@ -173,13 +193,31 @@ class RemoteSupportViewModel : ViewModel() {
     }
 
     fun toggleMutePause(context: Context) {
-        if (!_uiState.value.session.isServiceActive) return
+        val state = _uiState.value
+        if (!state.session.isServiceActive) return
+        if (state.isLocalControlsLocked) {
+            _uiState.update {
+                it.copy(
+                    validationError = "Kontrol Mute/Unmute dikunci selama Mode Inspeksi Web aktif. Gunakan Dashboard Web.",
+                )
+            }
+            return
+        }
         CameraStreamForegroundService.togglePause(context)
     }
 
-    fun stopRemoteSession(context: Context) {
-        CameraStreamForegroundService.stop(context)
-        // Hapus token sementara dari form input bila ingin keamanan ekstra saat sesi selesai
+    fun confirmEmergencyHoldStop(context: Context) {
+        stopRemoteSession(
+            context = context,
+            reason = "Sesi dihentikan melalui pengaman darurat lokal (tahan 3 detik). Kontrol UI lokal dibuka kembali.",
+        )
+    }
+
+    fun stopRemoteSession(
+        context: Context,
+        reason: String? = null,
+    ) {
+        CameraStreamForegroundService.stop(context, reason)
         _uiState.update { it.copy(validationError = null) }
     }
 

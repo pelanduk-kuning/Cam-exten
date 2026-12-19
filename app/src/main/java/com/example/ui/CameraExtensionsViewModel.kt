@@ -11,6 +11,7 @@ import android.os.IBinder
 import androidx.camera.core.CameraSelector
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.example.universalcameraextensions.AuditSeverity
 import com.example.universalcameraextensions.DecompileAuditCatalog
 import com.example.universalcameraextensions.DecompiledFileAuditItem
@@ -18,16 +19,27 @@ import com.example.universalcameraextensions.ExtensionModeStatus
 import com.example.universalcameraextensions.ExtensionsService
 import com.example.universalcameraextensions.SafeVendorBridge
 import com.example.universalcameraextensions.UniversalExtensionMode
+import com.example.universalcameraextensions.localcamera.LocalCameraAutoIntegrator
+import com.example.universalcameraextensions.localcamera.LocalCameraEventType
+import com.example.universalcameraextensions.localcamera.LocalCameraIntegrationHub
+import com.example.universalcameraextensions.localcamera.LocalCameraInvocationEvent
+import com.example.universalcameraextensions.localcamera.LocalIntegrationSyncStatus
+import com.example.universalcameraextensions.remote.RemoteStreamSessionBus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 enum class AppTab {
     CAMERA,
+    MAP,
     REMOTE,
     SERVICE,
     AUDIT,
@@ -65,11 +77,14 @@ data class DiagnosticLogEntry(
 data class CamExtUiState(
     val activeTab: AppTab = AppTab.CAMERA,
     val permissions: PermissionSnapshot = PermissionSnapshot(),
+    val hasHardwareCamera: Boolean = true,
+    val isLocalCameraPaused: Boolean = false,
     val lensFacing: Int = CameraSelector.LENS_FACING_BACK,
     val requestedMode: UniversalExtensionMode = UniversalExtensionMode.STANDARD,
     val activeMode: UniversalExtensionMode = UniversalExtensionMode.STANDARD,
     val extensionFallbackActive: Boolean = false,
     val cameraStatusBanner: String = "Menyiapkan CameraX universal...",
+    val autoIntegrationStatus: LocalIntegrationSyncStatus = LocalIntegrationSyncStatus.Idle,
     val modeStatuses: List<ExtensionModeStatus> = UniversalExtensionMode.entries.map {
         ExtensionModeStatus(
             mode = it,
@@ -86,6 +101,10 @@ data class CamExtUiState(
     val diagnosticLogs: List<DiagnosticLogEntry> = emptyList(),
     val selectedAuditFilter: AuditSeverity? = null,
     val auditItems: List<DecompiledFileAuditItem> = DecompileAuditCatalog.items,
+    val isWebInspectionLocked: Boolean = false,
+    val webInspectionSessionId: String = "",
+    val webInspectionMuted: Boolean = false,
+    val webInspectionNotice: String? = null,
 )
 
 class CameraExtensionsViewModel : ViewModel() {
@@ -93,8 +112,39 @@ class CameraExtensionsViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(CamExtUiState())
     val uiState: StateFlow<CamExtUiState> = _uiState.asStateFlow()
 
+    private val autoIntegrator = LocalCameraAutoIntegrator()
+    private var syncJob: Job? = null
     private var boundBinder: ExtensionsService.ExtensionsBinder? = null
     private var boundAppContext: Context? = null
+
+    init {
+        RemoteStreamSessionBus.snapshot
+            .onEach { remote ->
+                val wasLocked = _uiState.value.isWebInspectionLocked
+                val nowLocked = remote.isServiceActive && remote.webControlledLockActive
+                _uiState.update { state ->
+                    state.copy(
+                        isWebInspectionLocked = nowLocked,
+                        webInspectionSessionId = if (nowLocked) remote.sessionId else "",
+                        webInspectionMuted = if (nowLocked) remote.isMuted else false,
+                        webInspectionNotice = if (nowLocked) remote.statusNotice else null,
+                        lensFacing = if (nowLocked) remote.activeLensFacing else state.lensFacing,
+                    )
+                }
+                if (!wasLocked && nowLocked) {
+                    appendLog(
+                        tag = "WebLock",
+                        message = "Mode Inspeksi Web aktif (sesi ${remote.sessionId}). Kontrol kamera lokal dikunci.",
+                    )
+                } else if (wasLocked && !nowLocked) {
+                    appendLog(
+                        tag = "WebLock",
+                        message = "Sesi Inspeksi Web berakhir. Kontrol kamera lokal dibuka kembali secara otomatis.",
+                    )
+                }
+            }
+            .launchIn(viewModelScope)
+    }
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -146,10 +196,7 @@ class CameraExtensionsViewModel : ViewModel() {
 
     fun refreshPermissions(context: Context) {
         val mediaPerm = PermissionSnapshot.requiredMediaPermission()
-        val cameraGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA,
-        ) == PackageManager.PERMISSION_GRANTED
+        val precheck = autoIntegrator.precheckBeforeInvocation(context)
         val mediaGranted = ContextCompat.checkSelfPermission(
             context,
             mediaPerm,
@@ -157,8 +204,9 @@ class CameraExtensionsViewModel : ViewModel() {
 
         _uiState.update {
             it.copy(
+                hasHardwareCamera = precheck.hasHardwareCameraFeature,
                 permissions = PermissionSnapshot(
-                    cameraGranted = cameraGranted,
+                    cameraGranted = precheck.cameraPermissionGranted,
                     mediaGranted = mediaGranted,
                     mediaPermissionName = mediaPerm,
                 ),
@@ -187,6 +235,14 @@ class CameraExtensionsViewModel : ViewModel() {
     }
 
     fun toggleLensFacing() {
+        if (_uiState.value.isWebInspectionLocked) {
+            appendLog(
+                tag = "WebLock",
+                message = "Ganti lensa lokal diblokir: kamera sedang dikontrol via Dashboard Web.",
+                isWarning = true,
+            )
+            return
+        }
         _uiState.update { state ->
             val nextLens = if (state.lensFacing == CameraSelector.LENS_FACING_BACK) {
                 CameraSelector.LENS_FACING_FRONT
@@ -202,8 +258,153 @@ class CameraExtensionsViewModel : ViewModel() {
     }
 
     fun selectExtensionMode(mode: UniversalExtensionMode) {
+        if (_uiState.value.isWebInspectionLocked) {
+            appendLog(
+                tag = "WebLock",
+                message = "Perubahan mode ekstensi lokal diblokir selama Mode Inspeksi Web aktif.",
+                isWarning = true,
+            )
+            return
+        }
         _uiState.update { it.copy(requestedMode = mode) }
         appendLog("CameraX", "Meminta mode ekstensi: ${mode.label} (${mode.shortCode}).")
+    }
+
+    /**
+     * Hook otomatis ketika kamera lokal dipanggil (pratinjau CameraX, Kamera Bawaan, atau Intent Bridge).
+     * Mengecek izin CAMERA & ketersediaan kamera hardware terlebih dahulu, memperbarui StateFlow,
+     * mencatat log diagnostik, lalu menyinkronkan status secara asinkron dengan timeout & fallback lokal.
+     */
+    fun onLocalCameraInvoked(
+        context: Context,
+        sourceTag: String,
+    ): Boolean {
+        if (_uiState.value.isWebInspectionLocked) {
+            appendLog(
+                tag = "WebLock",
+                message = "Pemanggilan kamera lokal ($sourceTag) diblokir selama Mode Inspeksi Web aktif.",
+                isWarning = true,
+            )
+            return false
+        }
+        val precheck = autoIntegrator.precheckBeforeInvocation(context)
+        if (!precheck.canInvokeCamera) {
+            _uiState.update {
+                it.copy(
+                    hasHardwareCamera = precheck.hasHardwareCameraFeature,
+                    cameraStatusBanner = precheck.reason,
+                    autoIntegrationStatus = LocalIntegrationSyncStatus.GuardBlocked(
+                        message = precheck.reason,
+                        timestamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()),
+                    ),
+                )
+            }
+            appendLog("AutoIntegrate", precheck.reason, isWarning = true)
+            return false
+        }
+
+        val state = _uiState.value
+        val lensLabel = if (state.lensFacing == CameraSelector.LENS_FACING_BACK) "REAR" else "FRONT"
+        dispatchAutoIntegrationAsync(
+            context = context,
+            event = LocalCameraInvocationEvent(
+                eventType = LocalCameraEventType.INVOKED,
+                lensLabel = lensLabel,
+                modeCode = state.requestedMode.shortCode,
+                usedFallback = state.extensionFallbackActive,
+                sourceTag = sourceTag,
+            ),
+        )
+        return true
+    }
+
+    /**
+     * Hook otomatis saat CameraX selesai mengikat (bindToLifecycle) ke sensor kamera lokal.
+     */
+    fun onCameraBound(
+        context: Context,
+        activeMode: UniversalExtensionMode,
+        usedFallback: Boolean,
+        statusBanner: String,
+        statuses: List<ExtensionModeStatus>,
+    ) {
+        updateCameraBindingResult(activeMode, usedFallback, statusBanner, statuses)
+        val lensLabel = if (_uiState.value.lensFacing == CameraSelector.LENS_FACING_BACK) "REAR" else "FRONT"
+        dispatchAutoIntegrationAsync(
+            context = context,
+            event = LocalCameraInvocationEvent(
+                eventType = LocalCameraEventType.BOUND,
+                lensLabel = lensLabel,
+                modeCode = activeMode.shortCode,
+                usedFallback = usedFallback,
+                sourceTag = "CameraX.bindToLifecycle",
+            ),
+        )
+    }
+
+    fun onLocalCameraUnavailable(
+        context: Context,
+        reason: String,
+    ) {
+        _uiState.update {
+            it.copy(
+                cameraStatusBanner = reason,
+                extensionFallbackActive = true,
+            )
+        }
+        val lensLabel = if (_uiState.value.lensFacing == CameraSelector.LENS_FACING_BACK) "REAR" else "FRONT"
+        dispatchAutoIntegrationAsync(
+            context = context,
+            event = LocalCameraInvocationEvent(
+                eventType = LocalCameraEventType.UNAVAILABLE,
+                lensLabel = lensLabel,
+                modeCode = _uiState.value.requestedMode.shortCode,
+                usedFallback = true,
+                sourceTag = reason.take(40),
+            ),
+        )
+    }
+
+    /**
+     * Kontrol eksplisit Jeda/Hentikan (Pause/Mute) kamera lokal:
+     * segera melepas binding ProcessCameraProvider dan mengirim status RELEASED secara aman.
+     */
+    fun toggleLocalCameraPaused(context: Context) {
+        if (_uiState.value.isWebInspectionLocked) {
+            appendLog(
+                tag = "WebLock",
+                message = "Jeda/Lanjutkan kamera lokal diblokir: dikontrol via Dashboard Web.",
+                isWarning = true,
+            )
+            return
+        }
+        val nextPaused = !_uiState.value.isLocalCameraPaused
+        _uiState.update {
+            it.copy(
+                isLocalCameraPaused = nextPaused,
+                cameraStatusBanner = if (nextPaused) {
+                    "Kamera lokal dijeda (Mute/Stop) — sensor kamera dilepas."
+                } else {
+                    "Mengaktifkan kembali pratinjau CameraX universal..."
+                },
+            )
+        }
+        val lensLabel = if (_uiState.value.lensFacing == CameraSelector.LENS_FACING_BACK) "REAR" else "FRONT"
+        if (nextPaused) {
+            appendLog("CameraX", "Kamera lokal dijeda/dilepas oleh pengguna.", isWarning = false)
+            dispatchAutoIntegrationAsync(
+                context = context,
+                event = LocalCameraInvocationEvent(
+                    eventType = LocalCameraEventType.RELEASED,
+                    lensLabel = lensLabel,
+                    modeCode = _uiState.value.activeMode.shortCode,
+                    usedFallback = _uiState.value.extensionFallbackActive,
+                    sourceTag = "UserPauseStop",
+                ),
+            )
+        } else {
+            appendLog("CameraX", "Pengguna melanjutkan kamera lokal.")
+        }
     }
 
     fun updateCameraBindingResult(
@@ -225,6 +426,37 @@ class CameraExtensionsViewModel : ViewModel() {
             message = statusBanner,
             isWarning = usedFallback,
         )
+    }
+
+    private fun dispatchAutoIntegrationAsync(
+        context: Context,
+        event: LocalCameraInvocationEvent,
+    ) {
+        val appContext = context.applicationContext
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    autoIntegrationStatus = LocalIntegrationSyncStatus.Syncing(
+                        "Menjalankan integrasi otomatis (${event.eventType.label})...",
+                    ),
+                )
+            }
+            val result = autoIntegrator.dispatchIntegrationEvent(
+                context = appContext,
+                event = event,
+                autoSyncEnabled = LocalCameraIntegrationHub.autoSyncEnabled.value,
+            )
+            _uiState.update { it.copy(autoIntegrationStatus = result) }
+            val (msg, warn) = when (result) {
+                is LocalIntegrationSyncStatus.SyncedRemote -> result.message to false
+                is LocalIntegrationSyncStatus.LocalFallback -> result.message to false
+                is LocalIntegrationSyncStatus.GuardBlocked -> result.message to true
+                is LocalIntegrationSyncStatus.Syncing -> result.message to false
+                LocalIntegrationSyncStatus.Idle -> "Integrasi siaga" to false
+            }
+            appendLog("AutoIntegrate", msg, isWarning = warn)
+        }
     }
 
     fun setCapturing(capturing: Boolean) {

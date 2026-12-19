@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Direktori cache aman untuk berkas sementara pemanggilan kamera lokal (TakePicture / EXTRA_OUTPUT) -->
+    <cache-path
+        name="local_camera_captures"
+        path="local_camera/" />
+    <!-- Direktori gambar spesifik aplikasi sebagai fallback aman -->
+    <external-files-path
+        name="external_camera_captures"
+        path="Pictures/" />
+</paths>

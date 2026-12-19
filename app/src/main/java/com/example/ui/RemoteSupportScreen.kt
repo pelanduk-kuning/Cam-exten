@@ -12,12 +12,14 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,7 +33,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
@@ -60,16 +64,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -87,9 +96,16 @@ import com.example.ui.theme.VerifiedEmerald
 import com.example.ui.theme.VerifiedEmeraldContainer
 import com.example.universalcameraextensions.remote.RemoteStreamSessionBus
 import com.example.universalcameraextensions.remote.StreamConnectionState
+import com.example.universalcameraextensions.remote.WebCommandReceipt
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private const val EMERGENCY_HOLD_DURATION_MS = 3000L
 
 @Composable
 fun RemoteSupportScreen(
@@ -105,6 +121,7 @@ fun RemoteSupportScreen(
     onStartSession: () -> Unit,
     onToggleMutePause: () -> Unit,
     onStopSession: () -> Unit,
+    onEmergencyHoldStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -176,6 +193,17 @@ fun RemoteSupportScreen(
                 )
             }
 
+            // Banner Mode Inspeksi Terkunci Berbasis Web saat sesi aktif
+            if (uiState.isLocalControlsLocked) {
+                WebControlledLockBannerCard(
+                    sessionId = session.sessionId,
+                    host = session.endpointHost,
+                    lensLabel = session.activeLensLabel,
+                    isMuted = session.isMuted,
+                    lastReceipt = session.lastWebCommandReceipt,
+                )
+            }
+
             // 1. Status izin eksplisit & penolakan / pencabutan
             RemotePermissionCard(
                 uiState = uiState,
@@ -183,18 +211,19 @@ fun RemoteSupportScreen(
                 onOpenSettings = onOpenSettings,
             )
 
-            // 2. Viewfinder & Indikator Sesi Langsung (hanya bind kamera saat aktif & tidak mute)
+            // 2. Viewfinder & Indikator Sesi Langsung (lensa ikut sinkron dengan perintah SWITCH_CAMERA dari web)
             RemoteCameraMonitorCard(
                 shouldBindCamera = shouldBindCamera,
                 uiState = uiState,
             )
 
-            // 3. Kontrol Start / Mute-Pause / Stop instan
+            // 3. Kontrol Start / Read-Only Locked Controls + Pengaman Darurat Tahan 3 Detik
             RemoteControlActionBar(
                 uiState = uiState,
                 onStartSession = onStartSession,
                 onToggleMutePause = onToggleMutePause,
                 onStopSession = onStopSession,
+                onEmergencyHoldStop = onEmergencyHoldStop,
             )
 
             // 4. Konfigurasi Endpoint WSS & Token Ephemeral (tidak pernah hardcoded)
@@ -207,6 +236,113 @@ fun RemoteSupportScreen(
             )
 
             Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun WebControlledLockBannerCard(
+    sessionId: String,
+    host: String,
+    lensLabel: String,
+    isMuted: Boolean,
+    lastReceipt: WebCommandReceipt?,
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = FallbackAmberContainer.copy(alpha = 0.35f)),
+        border = BorderStroke(1.5.dp, FallbackAmber),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("web_controlled_lock_banner"),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(FallbackAmber.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = FallbackAmber,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.web_lock_banner_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "SESI $sessionId · ${host.ifBlank { "WSS TLS" }}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FallbackAmber,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Filled.Language,
+                    contentDescription = null,
+                    tint = OpticalCyan,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.web_lock_banner_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusChip(
+                    label = "LENSA: $lensLabel",
+                    ok = true,
+                    modifier = Modifier.weight(1f),
+                )
+                StatusChip(
+                    label = if (isMuted) "STATUS: MUTE (WEB)" else "STATUS: LIVE (WEB)",
+                    ok = !isMuted,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            lastReceipt?.let { receipt ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (receipt.accepted) {
+                        VerifiedEmeraldContainer.copy(alpha = 0.5f)
+                    } else {
+                        StrippedCoralContainer.copy(alpha = 0.6f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("last_web_command_receipt"),
+                ) {
+                    Text(
+                        text = "Perintah Web [${receipt.action.wireName}]: ${receipt.detail}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -326,8 +462,8 @@ private fun RemoteCameraMonitorCard(
     var hardwareError by remember { mutableStateOf<String?>(null) }
 
     // Bind kamera HANYA ketika izin aktif + Foreground Service aktif + tidak sedang mute.
-    // Saat Stop atau Mute, unbindAll() langsung dijalankan untuk melepas sensor kamera fisik!
-    LaunchedEffect(shouldBindCamera) {
+    // Otomatis re-bind ketika Dashboard Web mengirim perintah SWITCH_CAMERA (activeLensFacing berubah).
+    LaunchedEffect(shouldBindCamera, session.activeLensFacing) {
         hardwareError = null
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener(
@@ -365,9 +501,27 @@ private fun RemoteCameraMonitorCard(
                             }
                         }
 
+                    val preferredSelector = CameraSelector.Builder()
+                        .requireLensFacing(session.activeLensFacing)
+                        .build()
+                    val alternateSelector = if (session.activeLensFacing == CameraSelector.LENS_FACING_BACK) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    }
+
+                    val selector = when {
+                        provider.hasCamera(preferredSelector) -> preferredSelector
+                        provider.hasCamera(alternateSelector) -> alternateSelector
+                        else -> {
+                            hardwareError = "Tidak ada sensor kamera yang tersedia di perangkat ini."
+                            return@addListener
+                        }
+                    }
+
                     provider.bindToLifecycle(
                         lifecycleOwner,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        selector,
                         preview,
                         analysis,
                     )
@@ -391,6 +545,7 @@ private fun RemoteCameraMonitorCard(
 
     val (badgeText, badgeColor) = when {
         session.isServiceActive && session.isMuted -> "DIJEDA (MUTE) · 0 FPS" to FallbackAmber
+        session.isServiceActive && session.webControlledLockActive -> "WEB LOCKED · ${session.activeLensLabel}" to VerifiedEmerald
         session.connectionState is StreamConnectionState.Connected -> "LIVE · TLS WSS" to VerifiedEmerald
         session.connectionState is StreamConnectionState.Connecting -> "MENGHUBUNGKAN WSS..." to OpticalCyan
         session.connectionState is StreamConnectionState.Error -> "ERROR JARINGAN" to StrippedCoral
@@ -449,7 +604,7 @@ private fun RemoteCameraMonitorCard(
                             color = Color.White,
                         )
                         Text(
-                            text = "Saat sesi dimulai, indikator notifikasi persisten akan selalu muncul di bilah status.",
+                            text = "Saat sesi dimulai, layar masuk mode read-only terkunci ke Dashboard Web dengan notifikasi persisten aktif.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF94A3B8),
                         )
@@ -507,27 +662,40 @@ private fun RemoteCameraMonitorCard(
                 }
             }
 
-            // Status notice footer
-            Row(
+            // Status notice footer (+ sinkronisasi event kamera lokal jika aktif)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = null,
-                    tint = OpticalCyan,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = session.statusNotice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.testTag("remote_status_notice"),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = OpticalCyan,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = session.statusNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("remote_status_notice"),
+                    )
+                }
+                session.lastLocalCameraSync?.let { syncInfo ->
+                    Text(
+                        text = "Sinkron kamera lokal: $syncInfo",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VerifiedEmerald,
+                        modifier = Modifier.padding(start = 26.dp),
+                    )
+                }
             }
         }
     }
@@ -539,9 +707,11 @@ private fun RemoteControlActionBar(
     onStartSession: () -> Unit,
     onToggleMutePause: () -> Unit,
     onStopSession: () -> Unit,
+    onEmergencyHoldStop: () -> Unit,
 ) {
     val active = uiState.session.isServiceActive
     val muted = uiState.session.isMuted
+    val webLocked = uiState.isLocalControlsLocked
 
     if (!active) {
         Button(
@@ -562,6 +732,62 @@ private fun RemoteControlActionBar(
             Text(
                 text = stringResource(R.string.remote_start_cta),
                 style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    } else if (webLocked) {
+        // MODE KONTROL TERKUNCI BERBASIS WEB:
+        // Tombol operasional (Mute/Unmute & Switch Camera) dinonaktifkan (read-only),
+        // dan penghentian darurat lokal membutuhkan tekan-tahan sengaja 3 detik.
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onToggleMutePause,
+                    enabled = false,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
+                        .testTag("locked_mute_remote_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (muted) "Mute (Web)" else "Live (Web)",
+                        maxLines = 1,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {},
+                    enabled = false,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
+                        .testTag("locked_switch_camera_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Cameraswitch,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Lensa: ${uiState.session.activeLensLabel}",
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            HoldToEmergencyStopButton(
+                onConfirmedStop = onEmergencyHoldStop,
             )
         }
     } else {
@@ -612,6 +838,121 @@ private fun RemoteControlActionBar(
                 Text(text = stringResource(R.string.remote_stop_cta))
             }
         }
+    }
+}
+
+/**
+ * Tombol pengaman darurat lokal dengan mekanisme tekan-tahan sengaja selama 3 detik.
+ * Sentuhan singkat / tidak sengaja akan diabaikan sehingga sesi inspeksi tidak terputus.
+ */
+@Composable
+private fun HoldToEmergencyStopButton(
+    onConfirmedStop: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+    var isHolding by remember { mutableStateOf(false) }
+    var shortTapNotice by remember { mutableStateOf(false) }
+    val idleLabel = stringResource(R.string.web_lock_hold_stop_idle)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(StrippedCoralContainer)
+                .border(1.5.dp, StrippedCoral, RoundedCornerShape(14.dp))
+                .semantics {
+                    contentDescription = idleLabel
+                }
+                .pointerInput(onConfirmedStop) {
+                    detectTapGestures(
+                        onPress = {
+                            shortTapNotice = false
+                            isHolding = true
+                            holdProgress = 0f
+                            val startMs = System.currentTimeMillis()
+                            var completed = false
+
+                            val timerJob = scope.launch {
+                                try {
+                                    while (true) {
+                                        val elapsed = System.currentTimeMillis() - startMs
+                                        val fraction = (elapsed.toFloat() / EMERGENCY_HOLD_DURATION_MS.toFloat())
+                                            .coerceIn(0f, 1f)
+                                        holdProgress = fraction
+                                        if (elapsed >= EMERGENCY_HOLD_DURATION_MS) {
+                                            completed = true
+                                            onConfirmedStop()
+                                            break
+                                        }
+                                        delay(40L)
+                                    }
+                                } catch (_: CancellationException) {
+                                }
+                            }
+
+                            tryAwaitRelease()
+                            timerJob.cancel()
+                            isHolding = false
+                            if (!completed) {
+                                holdProgress = 0f
+                                shortTapNotice = true
+                            }
+                        },
+                    )
+                }
+                .testTag("emergency_hold_stop_button"),
+            contentAlignment = Alignment.Center,
+        ) {
+            // Indikator progres pengisian saat pengguna menahan tombol
+            if (holdProgress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxWidth(holdProgress)
+                        .fillMaxHeight()
+                        .background(StrippedCoral.copy(alpha = 0.78f)),
+                )
+            }
+
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Stop,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+                val remainingSec = ((1f - holdProgress) * (EMERGENCY_HOLD_DURATION_MS / 1000f))
+                    .coerceAtLeast(0f)
+                Text(
+                    text = if (isHolding) {
+                        String.format(Locale.US, "Tahan terus... %.1f dtk", remainingSec)
+                    } else {
+                        idleLabel
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+            }
+        }
+
+        Text(
+            text = if (shortTapNotice) {
+                "Sentuhan singkat diabaikan agar inspeksi tidak terputus. Tahan 3 detik penuh untuk menghentikan darurat."
+            } else {
+                stringResource(R.string.web_lock_hold_stop_hint)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (shortTapNotice) FallbackAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("emergency_hold_stop_hint"),
+        )
     }
 }
 
@@ -725,7 +1066,7 @@ private fun EncryptedSessionConfigCard(
                     modifier = Modifier.testTag("remote_consent_checkbox"),
                 )
                 Text(
-                    text = "Saya menyetujui akses kamera jarak jauh secara transparan disertai notifikasi aktif.",
+                    text = "Saya menyetujui akses kamera jarak jauh transparan & penguncian kontrol lokal ke Dashboard Web selama inspeksi aktif.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(end = 8.dp),

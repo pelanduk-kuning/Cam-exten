@@ -76,6 +76,8 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("MAPS_API_KEY")
+  ignoreList.add("GEMINI_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -106,11 +108,11 @@ dependencies {
   // implementation(libs.androidx.navigation.compose)
   // implementation(libs.androidx.room.ktx)
   // implementation(libs.androidx.room.runtime)
-  // implementation(libs.coil.compose)
+  implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
-  // Uncomment to use Firestore:
-  // implementation(libs.firebase.firestore)
+  // Cloud Firestore untuk menyimpan profil registrasi pengguna:
+  implementation(libs.firebase.firestore)
 
   // Firebase Auth dan Google Sign-In via Credential Manager:
   implementation(libs.firebase.auth)
@@ -125,7 +127,10 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
-  // implementation(libs.play.services.location)
+  implementation(libs.play.services.location)
+  // Dinonaktifkan agar tidak ada API key Google Maps yang ditanam ke APK (pakai GPS + Intent Google Maps + Backend Proxy)
+  // implementation(libs.play.services.maps)
+  // implementation(libs.maps.compose)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

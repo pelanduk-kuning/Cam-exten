@@ -5,11 +5,15 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLHandshakeException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
@@ -18,6 +22,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import org.json.JSONObject
 
 /**
  * Implementasi [StreamClient] berbasis OkHttp WebSocket terenkripsi (WSS / TLS Modern).
@@ -25,9 +30,10 @@ import okio.ByteString
  * Fitur keamanan & keandalan:
  * - Hanya mengizinkan TLS modern (ConnectionSpec.MODERN_TLS) dan skema wss://.
  * - Mengirim header Authorization: Bearer <ephemeral-token> dan X-Session-Id secara aman.
- * - Timeout eksplisit (connect/read/write) + ping heartbeat 20 detik untuk mendeteksi putus jaringan.
- * - Saat dijeda (mute), seluruh frame kamera langsung dibuang di sisi klien (0 byte dikirim).
- * - Membatasi antrean byte keluar (backpressure) agar memori stabil pada jaringan lambat.
+ * - Menerima perintah kontrol dari Dashboard Web (STOP, MUTE, UNMUTE, SWITCH_CAMERA),
+ *   memvalidasi kesesuaian sessionId, lalu mengirimkan ACK konfirmasi status secara instan.
+ * - Saat dijeda (mute), seluruh frame kamera langsung dibuang di sisi klien (0 byte dikirim),
+ *   sementara kanal ACK perintah tetap aktif agar dashboard web dapat mengirim UNMUTE / STOP.
  */
 class EncryptedWebSocketStreamClient : StreamClient {
 
@@ -36,6 +42,11 @@ class EncryptedWebSocketStreamClient : StreamClient {
 
     private val _framesTransmitted = MutableStateFlow(0L)
     override val framesTransmitted: StateFlow<Long> = _framesTransmitted.asStateFlow()
+
+    private val _incomingCommands = MutableSharedFlow<IncomingWebControlCommand>(
+        extraBufferCapacity = 16,
+    )
+    override val incomingCommands: SharedFlow<IncomingWebControlCommand> = _incomingCommands.asSharedFlow()
 
     private val pausedFlag = AtomicBoolean(false)
     private val closingIntentionally = AtomicBoolean(false)
@@ -51,6 +62,9 @@ class EncryptedWebSocketStreamClient : StreamClient {
 
     @Volatile
     private var currentSessionId: String = ""
+
+    @Volatile
+    private var currentWebLockEnabled: Boolean = true
 
     override fun connect(config: StreamSessionConfig) {
         val validated = config.validate().getOrElse { error ->
@@ -68,6 +82,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
         pausedFlag.set(false)
         currentHost = validated.host
         currentSessionId = config.sessionId.trim()
+        currentWebLockEnabled = config.webControlLockEnabled
         _framesTransmitted.value = 0L
         _connectionState.value = StreamConnectionState.Connecting(validated.host)
 
@@ -85,6 +100,7 @@ class EncryptedWebSocketStreamClient : StreamClient {
             .header("Authorization", "Bearer ${config.bearerToken.trim()}")
             .header("X-Session-Id", currentSessionId)
             .header("X-Stream-Consent", "foreground-user-approved")
+            .header("X-Control-Mode", if (currentWebLockEnabled) "web_locked" else "local_and_web")
             .build()
 
         activeClient = okHttpClient
@@ -98,9 +114,26 @@ class EncryptedWebSocketStreamClient : StreamClient {
                     } else {
                         StreamConnectionState.Connected(currentHost, currentSessionId)
                     }
-                    webSocket.send(
-                        """{"type":"session_started","sessionId":"$currentSessionId","consent":"foreground"}""",
+                    val startedPayload = JSONObject().apply {
+                        put("type", "session_started")
+                        put("sessionId", currentSessionId)
+                        put("consent", "foreground")
+                        put("controlMode", if (currentWebLockEnabled) "web_locked" else "local_and_web")
+                        put("localControlsLocked", currentWebLockEnabled)
+                    }
+                    webSocket.send(startedPayload.toString())
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val parsed = parseWebControlCommand(
+                        rawJson = text,
+                        expectedSessionId = currentSessionId,
                     )
+                    parsed.onSuccess { command ->
+                        _incomingCommands.tryEmit(command)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Pesan WebSocket non-perintah / ditolak: ${err.message}")
+                    }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -157,6 +190,60 @@ class EncryptedWebSocketStreamClient : StreamClient {
         return queued
     }
 
+    override fun sendControlEvent(jsonPayload: String): Boolean {
+        if (pausedFlag.get()) return false
+        val socket = activeSocket ?: return false
+        val state = _connectionState.value
+        if (state !is StreamConnectionState.Connected) return false
+        if (socket.queueSize() > MAX_QUEUE_BYTES) return false
+
+        return try {
+            socket.send(jsonPayload)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Mengirim ACK konfirmasi perintah kembali ke Dashboard Web.
+     * Tetap diizinkan saat status Paused (Mute) agar konfirmasi MUTE/UNMUTE/STOP selalu tersinkron.
+     */
+    override fun sendCommandAck(
+        commandId: String,
+        sessionId: String,
+        action: String,
+        status: String,
+        detail: String,
+        isMuted: Boolean,
+        lensFacing: String,
+        localControlsLocked: Boolean,
+    ): Boolean {
+        val socket = activeSocket ?: return false
+        val state = _connectionState.value
+        if (state !is StreamConnectionState.Connected && state !is StreamConnectionState.Paused) {
+            return false
+        }
+        if (socket.queueSize() > MAX_QUEUE_BYTES) return false
+
+        val payload = JSONObject().apply {
+            put("type", "control_ack")
+            put("commandId", commandId)
+            put("sessionId", sessionId)
+            put("action", action)
+            put("status", status)
+            put("detail", detail)
+            put("isMuted", isMuted)
+            put("lensFacing", lensFacing)
+            put("localControlsLocked", localControlsLocked)
+            put("timestampMs", System.currentTimeMillis())
+        }
+        return try {
+            socket.send(payload.toString())
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun setPaused(paused: Boolean) {
         pausedFlag.set(paused)
         val socket = activeSocket
@@ -165,13 +252,21 @@ class EncryptedWebSocketStreamClient : StreamClient {
         if (paused && state is StreamConnectionState.Connected) {
             _connectionState.value = StreamConnectionState.Paused(currentHost, currentSessionId)
             try {
-                socket?.send("""{"type":"stream_paused","sessionId":"$currentSessionId"}""")
+                val payload = JSONObject().apply {
+                    put("type", "stream_paused")
+                    put("sessionId", currentSessionId)
+                }
+                socket?.send(payload.toString())
             } catch (_: Throwable) {
             }
         } else if (!paused && state is StreamConnectionState.Paused) {
             _connectionState.value = StreamConnectionState.Connected(currentHost, currentSessionId)
             try {
-                socket?.send("""{"type":"stream_resumed","sessionId":"$currentSessionId"}""")
+                val payload = JSONObject().apply {
+                    put("type", "stream_resumed")
+                    put("sessionId", currentSessionId)
+                }
+                socket?.send(payload.toString())
             } catch (_: Throwable) {
             }
         }
@@ -181,7 +276,13 @@ class EncryptedWebSocketStreamClient : StreamClient {
         closingIntentionally.set(true)
         pausedFlag.set(true)
         try {
-            activeSocket?.send("""{"type":"stream_stopped","sessionId":"$currentSessionId"}""")
+            val payload = JSONObject().apply {
+                put("type", "stream_stopped")
+                put("sessionId", currentSessionId)
+                put("localControlsLocked", false)
+                put("reason", reason.take(120))
+            }
+            activeSocket?.send(payload.toString())
         } catch (_: Throwable) {
         }
         closeResourcesQuietly(NORMAL_CLOSURE_CODE, reason.take(100))
@@ -228,5 +329,68 @@ class EncryptedWebSocketStreamClient : StreamClient {
         private const val NORMAL_CLOSURE_CODE = 1000
         private const val PING_INTERVAL_SECONDS = 20L
         private const val MAX_QUEUE_BYTES = 512L * 1024L // 512 KB backpressure limit
+        private const val MAX_COMMAND_PAYLOAD_CHARS = 4096
+
+        /**
+         * Mem-parsing & memvalidasi pesan JSON perintah kontrol dari Dashboard Web.
+         * Format yang didukung:
+         * `{"type":"control_command","commandId":"cmd-1","sessionId":"INSPECT-001","action":"MUTE"}`
+         * atau dengan `"targetLens":"FRONT"|"BACK"` untuk `SWITCH_CAMERA`.
+         */
+        fun parseWebControlCommand(
+            rawJson: String,
+            expectedSessionId: String,
+        ): Result<IncomingWebControlCommand> {
+            val trimmed = rawJson.trim()
+            if (trimmed.isEmpty() || trimmed.length > MAX_COMMAND_PAYLOAD_CHARS) {
+                return Result.failure(IllegalArgumentException("Payload perintah web kosong atau melebihi batas."))
+            }
+            val json = try {
+                JSONObject(trimmed)
+            } catch (_: Throwable) {
+                return Result.failure(IllegalArgumentException("Format JSON perintah web tidak valid."))
+            }
+
+            val msgType = json.optString("type", "").trim()
+            if (msgType.isNotEmpty() && !msgType.equals("control_command", ignoreCase = true) && !msgType.equals("command", ignoreCase = true)) {
+                return Result.failure(IllegalArgumentException("Tipe pesan '$msgType' bukan perintah kontrol."))
+            }
+
+            val incomingSessionId = json.optString("sessionId", "").trim()
+            if (incomingSessionId.isEmpty() || expectedSessionId.isBlank() || incomingSessionId != expectedSessionId.trim()) {
+                return Result.failure(SecurityException("Session ID perintah web tidak cocok dengan sesi aktif."))
+            }
+
+            val rawAction = json.optString("action", "").ifBlank {
+                json.optString("command", "")
+            }
+            val action = WebCommandAction.fromWireName(rawAction)
+                ?: return Result.failure(IllegalArgumentException("Aksi perintah web tidak dikenal: '$rawAction'."))
+
+            val commandId = json.optString("commandId", "")
+                .trim()
+                .take(64)
+                .ifBlank { "web-${UUID.randomUUID().toString().take(8)}" }
+
+            val targetLens = json.optString("targetLens", "")
+                .trim()
+                .uppercase()
+                .takeIf { it == "FRONT" || it == "BACK" || it == "REAR" }
+
+            val issuedBy = json.optString("issuedBy", "web_dashboard")
+                .trim()
+                .take(64)
+                .ifBlank { "web_dashboard" }
+
+            return Result.success(
+                IncomingWebControlCommand(
+                    commandId = commandId,
+                    sessionId = incomingSessionId,
+                    action = action,
+                    targetLens = targetLens,
+                    issuedBy = issuedBy,
+                ),
+            )
+        }
     }
 }

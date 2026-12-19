@@ -1,0 +1,132 @@
+{
+  "entities": {
+    "UserRegistrationProfile": {
+      "title": "UserRegistrationProfile",
+      "description": "Verified Google account registration profile stored per authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID and request.auth.uid (immutable)."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google email address from FirebaseAuth."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name sourced from Google profile."
+        },
+        "photoUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional Google profile photo URL; omitted when absent."
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google.com"],
+          "description": "Authentication provider identifier (always google.com)."
+        },
+        "registrationStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "COMPLETED"],
+          "description": "Current user registration status."
+        },
+        "loginCount": {
+          "type": "integer",
+          "description": "Total number of verified Google sign-in sessions (starts at 1, incremented atomically)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp set via FieldValue.serverTimestamp() upon initial registration."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp() on each verified sign-in."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "authProvider",
+        "registrationStatus",
+        "loginCount",
+        "createdAt",
+        "lastLoginAt"
+      ]
+    },
+    "MapInspectionPin": {
+      "title": "MapInspectionPin",
+      "description": "Geotagged camera capture or manual inspection location pin saved on Google Maps per authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching parent userId (immutable)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short label for the location pin."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional descriptive inspection note."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "WGS84 latitude coordinate (-90 to 90)."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "WGS84 longitude coordinate (-180 to 180)."
+        },
+        "accuracyMeters": {
+          "type": "number",
+          "description": "Reported GPS accuracy radius in meters."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["CAMERA_GEOTAG", "MANUAL_PIN", "REMOTE_INSPECTION"],
+          "description": "Origin of the geotagged pin."
+        },
+        "captureUri": {
+          "type": "string",
+          "description": "Optional local content:// URI of the linked camera photo."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "uid",
+        "title",
+        "note",
+        "latitude",
+        "longitude",
+        "accuracyMeters",
+        "source",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserRegistrationProfile"
+      },
+      "description": "Per-user Google registration profile documents strictly isolated to the authenticated owner (request.auth.uid == userId)."
+    },
+    "/users/{userId}/map_pins/{pinId}": {
+      "schema": {
+        "$ref": "#/entities/MapInspectionPin"
+      },
+      "description": "Per-user geotagged camera captures and Google Maps inspection pins strictly isolated to request.auth.uid == userId."
+    }
+  }
+}

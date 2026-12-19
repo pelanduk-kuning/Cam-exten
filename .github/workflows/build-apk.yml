@@ -41,6 +41,13 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Verify zero embedded API keys in app source & manifest
+        run: |
+          if grep -rnIE 'AIza[0-9A-Za-z_-]{30,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|com\.google\.android\.geo\.API_KEY|MY_MAPS_API_KEY' app/src/main/; then
+            echo "ERROR: Embedded API key or secret detected in app/src/main/!"
+            exit 1
+          fi
+
       - name: Run unit & security verification tests
         run: ./gradlew :app:testDebugUnitTest
 

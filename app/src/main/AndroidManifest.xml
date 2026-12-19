@@ -1,63 +1,158 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.example.universalcameraextensions">
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 1. Izin standar Android (Kamera, Penyimpanan, & Jaringan untuk Google Sign-In / Firebase) -->
+    <!-- 1. Izin standar Android (Kamera, Lokasi Foreground, Penyimpanan, & Jaringan) -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission
-        android:name="android.permission.READ_MEDIA_IMAGES"
-        android:minSdkVersion="33" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+    <!-- Foreground Service kamera transparan (Android 9+ dan tipe camera wajib Android 14+ / API 34+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+
+    <!-- Notifikasi runtime (Android 13+ / API 33+) agar status streaming selalu terlihat jelas -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Android 13+ (API 33+): READ_MEDIA_IMAGES otomatis diabaikan pada API <= 32 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
     <!-- Fallback penyimpanan untuk Android 12 ke bawah (opsional) -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- 2. Fitur hardware opsional agar bisa terpasang di semua merek HP -->
+    <!-- 2. Fitur hardware opsional agar bisa terpasang di semua merek HP & tablet -->
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
     <uses-feature
         android:name="android.hardware.camera.any"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
 
     <!-- 3. Custom permission jika service HARUS dipanggil oleh aplikasi lain (exported="true") -->
     <permission
-        android:name="com.example.universalcameraextensions.permission.BIND_EXTENSIONS"
+        android:name="${applicationId}.permission.BIND_EXTENSIONS"
         android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.BIND_EXTENSIONS" />
 
     <queries>
         <intent>
             <action android:name="androidx.camera.extensions.action.VENDOR_ACTION" />
         </intent>
-        <!-- Memungkinkan deteksi aplikasi Google / layanan autentikasi jika diperlukan -->
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+        <!-- Memungkinkan deteksi aplikasi Google / Google Maps / layanan autentikasi -->
         <package android:name="com.google.android.gms" />
+        <package android:name="com.google.android.apps.maps" />
     </queries>
 
     <application
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:extractNativeLibs="true">
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MyApplication"
+        android:usesCleartextTraffic="false">
 
         <!-- Library dibuat opsional agar tidak force close di HP tanpa implementasi OEM -->
         <uses-library
             android:name="androidx.camera.extensions.impl"
             android:required="false" />
 
+        <!-- Tidak ada API key eksternal di AndroidManifest; peta memakai GPS lokal, Intent Google Maps, & Backend Proxy terautentikasi -->
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Activity registrasi Google mandiri (dapat dipanggil internal oleh modul lain) -->
+        <activity
+            android:name="com.example.auth.RegistrationActivity"
+            android:exported="false"
+            android:label="@string/auth_title"
+            android:theme="@style/Theme.MyApplication" />
+
         <!--
-            OPSI A (Uji coba internal): gunakan android:exported="false" dan hapus android:permission.
+            Jembatan Kamera Lokal Otomatis (Standard Android Camera Intent Handler):
+            android:exported="true" diperlukan agar aplikasi lain / sistem Android dapat
+            memanggil CamExt Lab saat pengguna memicu kamera lokal (IMAGE_CAPTURE / STILL_IMAGE_CAMERA).
+            Keamanan tetap dijaga di dalam LocalCameraBridgeActivity dengan validasi pemanggil,
+            banner transparansi aplikasi pemanggil, serta pembatasan EXTRA_OUTPUT hanya ke skema content://.
+        -->
+        <activity
+            android:name="com.example.universalcameraextensions.localcamera.LocalCameraBridgeActivity"
+            android:exported="true"
+            android:label="@string/local_camera_bridge_label"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.media.action.IMAGE_CAPTURE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.media.action.IMAGE_CAPTURE_SECURE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- FileProvider aman (exported="false") untuk berbagi URI content:// dengan kamera lokal -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!--
+            OPSI A (Uji coba internal): gunakan android:exported="false".
             OPSI B (Dipanggil aplikasi lain yang Anda kontrol): gunakan android:exported="true"
             bersama android:permission di bawah ini.
         -->
         <service
-            android:name="com.android.oemextensions.ExtensionsService"
+            android:name="com.example.universalcameraextensions.ExtensionsService"
             android:enabled="true"
             android:exported="false"
-            android:permission="com.example.universalcameraextensions.permission.BIND_EXTENSIONS">
+            android:permission="${applicationId}.permission.BIND_EXTENSIONS">
             <intent-filter>
                 <action android:name="androidx.camera.extensions.action.VENDOR_ACTION" />
             </intent-filter>
         </service>
+
+        <!-- Foreground Service kamera jarak jauh transparan -->
+        <service
+            android:name="com.example.universalcameraextensions.remote.CameraStreamForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="camera" />
 
     </application>
 </manifest>

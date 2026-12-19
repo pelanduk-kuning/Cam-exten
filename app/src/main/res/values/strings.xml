@@ -4,6 +4,7 @@
 
     <!-- Navigation tabs -->
     <string name="nav_camera">Kamera</string>
+    <string name="nav_map">Peta</string>
     <string name="nav_remote">Remote</string>
     <string name="nav_service">Layanan</string>
     <string name="nav_audit">Audit</string>
@@ -43,9 +44,16 @@
     <string name="remote_notif_channel_desc">Menampilkan indikator transparan saat kamera jarak jauh aktif atau dijeda beserta tombol Hentikan.</string>
     <string name="remote_notif_title_active">Kamera Jarak Jauh Aktif</string>
     <string name="remote_notif_title_paused">Kamera Jarak Jauh Dijeda (Mute)</string>
+    <string name="remote_notif_title_web_locked_active">Dikontrol via Web — Inspeksi Aktif</string>
+    <string name="remote_notif_title_web_locked_paused">Dikontrol via Web — Kamera Dijeda</string>
     <string name="remote_notif_action_pause">Jeda</string>
     <string name="remote_notif_action_resume">Lanjutkan</string>
     <string name="remote_notif_action_stop">Hentikan</string>
+    <string name="remote_notif_action_emergency_stop">Hentikan Darurat</string>
+    <string name="web_lock_banner_title">Dikontrol via Web — Mode Inspeksi Aktif</string>
+    <string name="web_lock_banner_body">Kontrol lokal (Mute/Unmute, Ganti Lensa, dan Pengaturan Kamera) dikunci otomatis agar tidak salah pencet selama inspeksi. Kendalikan kamera dari Dashboard Web.</string>
+    <string name="web_lock_hold_stop_idle">Tahan 3 Detik untuk Hentikan Darurat</string>
+    <string name="web_lock_hold_stop_hint">Sentuhan singkat diabaikan. Tahan 3 detik penuh atau gunakan tombol Hentikan Darurat pada notifikasi.</string>
 
     <!-- Service Diagnostics -->
     <string name="service_section_title">Uji Keamanan &amp; Kompatibilitas</string>
@@ -53,6 +61,41 @@
     <string name="service_unbind_action">Putuskan Binding</string>
     <string name="service_probe_action">Jalankan Probe Lintas Merek</string>
     <string name="service_logs_title">Log Diagnostik Runtime</string>
+
+    <!-- Google Account Registration & Profile -->
+    <string name="auth_title">Daftar dengan Google</string>
+    <string name="auth_subtitle">Masuk atau buat profil otomatis menggunakan akun Gmail resmi Anda tanpa memasukkan kata sandi.</string>
+    <string name="auth_google_cta">Lanjutkan dengan Google</string>
+    <string name="auth_retry_cta">Coba Lagi</string>
+    <string name="auth_sign_out_cta">Keluar dari Akun Google</string>
+    <string name="account_sheet_title">Profil Akun Google</string>
+    <string name="account_profile_cd">Buka profil akun Google</string>
+
+    <!-- Local Camera Auto-Integration -->
+    <string name="local_camera_bridge_label">CamExt Lab Kamera</string>
+    <string name="local_camera_section_title">Integrasi Kamera Lokal Otomatis</string>
+    <string name="local_camera_section_desc">Otomatis mendeteksi pemanggilan kamera perangkat (CameraManager &amp; MediaStore) serta menerima intent kamera sistem (ACTION_IMAGE_CAPTURE).</string>
+    <string name="local_camera_auto_sync_label">Sinkronisasi Otomatis</string>
+    <string name="local_camera_launch_native_cta">Kamera Bawaan</string>
+    <string name="local_camera_test_bridge_cta">Uji Intent Bridge</string>
+    <string name="local_camera_recent_title">Hasil Kamera Terintegrasi</string>
+    <string name="local_camera_empty_hint">Belum ada foto terintegrasi. Ambil foto via CameraX, Kamera Bawaan, atau Intent Kamera sistem untuk melihatnya muncul otomatis di sini.</string>
+    <string name="local_camera_bridge_use_photo">Gunakan &amp; Integrasikan</string>
+    <string name="local_camera_bridge_retake">Ulangi</string>
+    <string name="local_camera_bridge_cancel">Batal</string>
+    <string name="local_camera_bridge_open_app">Buka CamExt Lab</string>
+
+    <!-- Google Maps & Geotagging Integration -->
+    <string name="map_title">Peta Lokasi &amp; Geotag Kamera</string>
+    <string name="map_subtitle">Integrasi Google Maps dengan GPS perangkat dan sinkronisasi pin inspeksi otomatis.</string>
+    <string name="map_grant_location_cta">Aktifkan Lokasi GPS</string>
+    <string name="map_my_location_cta">Lokasi Saya</string>
+    <string name="map_save_current_pin_cta">Tandai Lokasi Ini</string>
+    <string name="map_open_google_maps_cta">Buka Google Maps</string>
+    <string name="map_key_notice_title">Mode Zero-Secret APK (Tanpa API Key di Klien)</string>
+    <string name="map_key_notice_body">APK ini tidak menanamkan API key Google Maps. Pelacakan GPS, peta taktis interaktif, simpan pin Firestore, tombol Buka Google Maps, serta proxy HTTPS terautentikasi Firebase Auth bekerja aman tanpa rahasia di APK.</string>
+    <string name="map_saved_pins_title">Titik Lokasi Tersimpan</string>
+    <string name="map_empty_pins_hint">Belum ada titik lokasi. Ketuk Tandai Lokasi Ini, ketuk langsung pada peta, atau ambil foto dengan izin lokasi aktif agar titik otomatis tercatat di sini.</string>
 
     <!-- Audit Screen -->
     <string name="audit_header_title">Audit Refactor Decompile</string>

@@ -1,0 +1,190 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprint for UserRegistrationProfile ---
+    function isValidUserProfile(data, userId) {
+      return data.uid is string &&
+             data.uid == userId &&
+             data.uid == request.auth.uid &&
+             data.uid.size() >= 1 &&
+             data.uid.size() <= 128 &&
+             data.email is string &&
+             data.email.size() >= 3 &&
+             data.email.size() <= 320 &&
+             data.displayName is string &&
+             data.displayName.size() <= 120 &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 1000)) &&
+             data.authProvider is string &&
+             data.authProvider == 'google.com' &&
+             data.registrationStatus is string &&
+             data.registrationStatus in ['ACTIVE', 'COMPLETED'] &&
+             data.loginCount is int &&
+             data.loginCount >= 1 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.lastLoginAt is timestamp &&
+             data.lastLoginAt <= request.time;
+    }
+
+    // --- Collection: /users/{userId} (Strict Owner-Only PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() &&
+                    isValidId(userId) &&
+                    request.auth.uid == userId;
+
+      allow list: if isSignedIn() &&
+                     resource.data.uid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll([
+                         'uid',
+                         'email',
+                         'displayName',
+                         'authProvider',
+                         'registrationStatus',
+                         'loginCount',
+                         'createdAt',
+                         'lastLoginAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid',
+                         'email',
+                         'displayName',
+                         'photoUrl',
+                         'authProvider',
+                         'registrationStatus',
+                         'loginCount',
+                         'createdAt',
+                         'lastLoginAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().loginCount == 1;
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().uid == existing().uid &&
+                       incoming().authProvider == existing().authProvider &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'email',
+                         'displayName',
+                         'photoUrl',
+                         'registrationStatus',
+                         'loginCount',
+                         'lastLoginAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId;
+
+      // --- Subcollection: /users/{userId}/map_pins/{pinId} (Owner-Only Google Maps Pins) ---
+      function isValidMapPin(data) {
+        return data.uid is string &&
+               data.uid == userId &&
+               data.uid == request.auth.uid &&
+               data.title is string &&
+               data.title.size() >= 1 &&
+               data.title.size() <= 120 &&
+               data.note is string &&
+               data.note.size() <= 300 &&
+               data.latitude is number &&
+               data.latitude >= -90 &&
+               data.latitude <= 90 &&
+               data.longitude is number &&
+               data.longitude >= -180 &&
+               data.longitude <= 180 &&
+               data.accuracyMeters is number &&
+               data.accuracyMeters >= 0 &&
+               data.accuracyMeters <= 100000 &&
+               data.source is string &&
+               data.source in ['CAMERA_GEOTAG', 'MANUAL_PIN', 'REMOTE_INSPECTION'] &&
+               (!('captureUri' in data) || data.captureUri == null || (data.captureUri is string && data.captureUri.size() <= 1000)) &&
+               data.createdAt is timestamp &&
+               data.createdAt <= request.time;
+      }
+
+      match /map_pins/{pinId} {
+        allow get: if isSignedIn() &&
+                      isValidId(userId) &&
+                      isValidId(pinId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(pinId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'uid',
+                           'title',
+                           'note',
+                           'latitude',
+                           'longitude',
+                           'accuracyMeters',
+                           'source',
+                           'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'uid',
+                           'title',
+                           'note',
+                           'latitude',
+                           'longitude',
+                           'accuracyMeters',
+                           'source',
+                           'captureUri',
+                           'createdAt'
+                         ]) &&
+                         isValidMapPin(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(pinId) &&
+                         request.auth.uid == userId &&
+                         isValidMapPin(incoming()) &&
+                         incoming().uid == existing().uid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title',
+                           'note'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(pinId) &&
+                         request.auth.uid == userId;
+      }
+    }
+  }
+}
